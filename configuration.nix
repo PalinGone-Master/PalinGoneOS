@@ -31,7 +31,7 @@
   #==============================================================================================================================
   # VERSION — le SEUL endroit à modifier pour publier une nouvelle version (doit correspondre au tag Git vX.Y.Z)
   #==============================================================================================================================
-  palingoneos.version = "0.31.44";   # mise à jour : plus de fausse erreur quand un service ne redémarre pas
+  palingoneos.version = "0.31.45";   # mise à jour automatique des logiciels du 01/12/2026
 
   # Activation de Nix Experimental
   nix.settings.experimental-features = [
