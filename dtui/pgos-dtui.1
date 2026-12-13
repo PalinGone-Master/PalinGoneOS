@@ -1,0 +1,98 @@
+.TH PGOS-DTUI 1 "2026" "PalinGoneOS" "Commandes PalinGoneOS"
+.SH NOM
+pgos-dtui \- le bureau en mode texte de PalinGoneOS
+.SH SYNOPSIS
+.B pgos-dtui
+.RB [ fermer | aide ]
+.SH DESCRIPTION
+Un bureau complet en mode texte, aux couleurs de PalinGoneOS (violet, blanc, noir),
+utilisable à la souris : des onglets en haut, des cadres, des fenêtres flottantes.
+Il sert de mode dégradé quand l'affichage graphique ne fonctionne plus, et
+s'utilise aussi dans n'importe quel terminal.
+.PP
+Les onglets :
+.TP
+.B Accueil
+un terminal et l'aide-mémoire du bureau ;
+.TP
+.B Fichiers
+Midnight Commander (copier, déplacer, clé USB...) ;
+.TP
+.B Calculette
+qalc : calculs, pourcentages (« 1250 - 15% »), unités (« 6 ft to cm ») ;
+.TP
+.B Notes
+le bloc-notes micro, ouvert sur Documents/Notes.txt
+(Ctrl+S enregistre, Ctrl+Q quitte) ;
+.TP
+.B Agenda
+calcurse : rendez-vous et tâches ;
+.TP
+.B Système
+btop : processeur, mémoire, disques, réseau, programmes en cours.
+.PP
+Quand une application est fermée, son cadre propose de la relancer (Entrée)
+ou d'ouvrir un terminal à sa place (Échap).
+.SH COMMANDES
+.TP
+.B pgos-dtui
+Ouvre le bureau, ou retrouve celui qui est déjà ouvert (par exemple après une
+déconnexion).
+.TP
+.B pgos-dtui fermer
+Ferme complètement le bureau et ses applications.
+.TP
+.B pgos-dtui aide
+Affiche un résumé de l'aide.
+.SH SOURIS ET CLAVIER
+.TP
+.B Clic sur un onglet
+change d'application.
+.TP
+.B Clic droit
+ouvre un menu (nouveau cadre, fermer...).
+.TP
+.B Double-clic sur le titre d'un cadre
+plein écran, ou retour à la normale.
+.TP
+.B Alt + flèches
+cadre ou onglet voisin.
+.TP
+.B Alt + n
+nouveau terminal ;
+.B Alt + f
+montre ou cache les fenêtres flottantes.
+.TP
+.B Ctrl + g
+raccourcis du bureau (affichés dans la barre du bas) ; Échap pour revenir.
+.B Ctrl + g
+puis
+.B q
+quitte le bureau.
+.SH ÉCRAN DE SECOURS (Ctrl+Alt+F8)
+Ctrl+Alt+F8 ouvre un écran de connexion en mode texte moderne (kmscon), avec la
+souris, les accents et les couleurs de PalinGoneOS. Après la connexion, le
+bureau s'ouvre tout seul ; en le quittant, on retrouve un terminal (taper
+.B exit
+pour se déconnecter). Ctrl+Alt+F1 ramène à COSMIC.
+.PP
+Si même cet écran ne s'affiche pas, Ctrl+Alt+F3 ouvre l'écran texte de base :
+après la connexion, taper
+.BR pgos-dtui .
+.PP
+Pour retirer l'écran F8 d'une machine, ajouter dans
+/etc/palingoneos-local/machine.nix :
+.B palingoneos.dtui.console = false;
+.SH FICHIERS
+.TP
+.I ~/.config/pgos-dtui/
+réglages des applications du bureau (thèmes PalinGoneOS), à part de leurs
+réglages habituels.
+.SH VOIR AUSSI
+.BR mc (1),
+.BR qalc (1),
+.BR micro (1),
+.BR calcurse (1),
+.BR btop (1),
+.BR zellij (1),
+.BR kmscon (1)

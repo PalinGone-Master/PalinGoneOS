@@ -1,0 +1,6 @@
+appearance.theme=magenta on default
+appearance.notifybar=yes
+general.firstdayofweek=monday
+general.confirmquit=no
+general.autosave=yes
+format.inputdate=2

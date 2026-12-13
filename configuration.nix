@@ -22,6 +22,7 @@
     ./virtualisation.nix           # VM Windows (KVM/QEMU) pour les logiciels sans équivalent Linux
     ./scheduler.nix                # Addon du kernel pour l'input lag en jeu et optimisations autonomie
     ./pgos-commands.nix    # commandes pgos-rebuild / pgos-switch / pgos-version
+    ./dtui.nix                     # pgos-dtui : bureau en mode texte (mode dégradé, Ctrl+Alt+F8)
     ./utilisateur.nix              # compte principal : identifiant et nom affiché (réglables par machine)
     ./nvidia.nix                   # pilote NVIDIA propriétaire (éteint par défaut, allumé machine par machine)
     ./local.nix                    # réglages propres à CETTE machine (/etc/palingoneos-local/machine.nix)
@@ -31,7 +32,7 @@
   #==============================================================================================================================
   # VERSION — le SEUL endroit à modifier pour publier une nouvelle version (doit correspondre au tag Git vX.Y.Z)
   #==============================================================================================================================
-  palingoneos.version = "0.31.45";   # mise à jour automatique des logiciels du 01/12/2026
+  palingoneos.version = "0.31.47";   # pgos-dtui, le bureau en mode texte (Ctrl+Alt+F8)
 
   # Activation de Nix Experimental
   nix.settings.experimental-features = [

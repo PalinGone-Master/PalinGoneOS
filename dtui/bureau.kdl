@@ -1,0 +1,47 @@
+// PalinGoneOS — pgos-dtui : les onglets du bureau en mode texte.
+// Quand on ferme une application, son cadre propose de la relancer (Entrée).
+layout {
+    default_tab_template {
+        pane size=1 borderless=true {
+            plugin location="tab-bar"
+        }
+        children
+        pane size=1 borderless=true {
+            plugin location="status-bar"
+        }
+    }
+
+    tab name="Accueil" focus=true {
+        pane split_direction="vertical" {
+            pane name="Terminal" size="55%" focus=true
+            pane name="Aide" command="pgos-dtui" {
+                args "aide-ecran"
+            }
+        }
+    }
+    tab name="Fichiers" {
+        pane name="Fichiers" command="pgos-dtui" {
+            args "fichiers"
+        }
+    }
+    tab name="Calculette" {
+        pane name="Calculette" command="pgos-dtui" {
+            args "calculette"
+        }
+    }
+    tab name="Notes" {
+        pane name="Notes" command="pgos-dtui" {
+            args "notes"
+        }
+    }
+    tab name="Agenda" {
+        pane name="Agenda" command="pgos-dtui" {
+            args "agenda"
+        }
+    }
+    tab name="Système" {
+        pane name="Système" command="pgos-dtui" {
+            args "systeme"
+        }
+    }
+}
