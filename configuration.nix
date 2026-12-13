@@ -32,7 +32,7 @@
   #==============================================================================================================================
   # VERSION — le SEUL endroit à modifier pour publier une nouvelle version (doit correspondre au tag Git vX.Y.Z)
   #==============================================================================================================================
-  palingoneos.version = "0.31.47";   # pgos-dtui, le bureau en mode texte (Ctrl+Alt+F8)
+  palingoneos.version = "0.31.48";   # pgos-dtui : les 6 onglets dès le premier lancement
 
   # Activation de Nix Experimental
   nix.settings.experimental-features = [

@@ -50,7 +50,8 @@ aide_ecran() {
     Alt + f ............ montrer / cacher les fenêtres flottantes
     Ctrl + g ........... raccourcis du bureau (barre du bas),
                          Échap pour revenir
-    Ctrl + g, puis q ... quitter le bureau
+    Ctrl + g, Ctrl + q . quitter le bureau
+    Ctrl + glisser ..... dessiner une fenêtre flottante
 
   ${VIOLET}${GRAS}UNE APPLICATION EST FERMÉE ?${NORMAL}
     Entrée la relance, Échap ouvre un terminal à sa place.
@@ -83,10 +84,12 @@ case "${1:-}" in
       echo "Vous êtes déjà dans le bureau pgos-dtui."
       exit 0
     fi
+    # --config-dir : sans lui, au tout premier lancement (pas encore de ~/.config/zellij),
+    # Zellij se croit « installé de neuf » et ouvre un seul onglet au lieu des nôtres.
     if session_ouverte; then
-      exec zellij --config "$DTUI/config.kdl" attach "$SESSION"
+      exec zellij --config "$DTUI/config.kdl" --config-dir "$DTUI" attach "$SESSION"
     fi
-    exec zellij --config "$DTUI/config.kdl" --session "$SESSION" --new-session-with-layout "$DTUI/bureau.kdl"
+    exec zellij --config "$DTUI/config.kdl" --config-dir "$DTUI" --session "$SESSION" --new-session-with-layout "$DTUI/bureau.kdl"
     ;;
 
   fermer)
