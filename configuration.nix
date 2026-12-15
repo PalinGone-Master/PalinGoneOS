@@ -32,7 +32,7 @@
   #==============================================================================================================================
   # VERSION — le SEUL endroit à modifier pour publier une nouvelle version (doit correspondre au tag Git vX.Y.Z)
   #==============================================================================================================================
-  palingoneos.version = "0.31.48";   # pgos-dtui : les 6 onglets dès le premier lancement
+  palingoneos.version = "0.31.49";   # mise à jour automatique des logiciels du 15/12/2026
 
   # Activation de Nix Experimental
   nix.settings.experimental-features = [
