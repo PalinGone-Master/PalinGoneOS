@@ -1,0 +1,133 @@
+# PalinGoneOS — publie la clé d'installation et l'outil qui l'écrit sur une clé USB.
+#
+# À chaque changement de l'installateur ou de l'outil (ou à la demande : onglet Actions →
+# « Run workflow »), met à jour la publication GitHub « installateur » avec :
+#   - PalinGoneOS-installateur.iso (+ .sha256)   l'image de la clé d'installation ;
+#   - PalinGoneOS-Cle-Windows.exe                 l'outil pour Windows ;
+#   - PalinGoneOS-Cle-macOS                       l'outil pour macOS (Mac à puce Apple) ;
+#   - PalinGoneOS-Cle-Linux                       l'outil pour Linux.
+# L'outil télécharge toujours l'image à l'adresse fixe :
+#   https://github.com/PalinGone-Master/PalinGoneOS/releases/download/installateur/PalinGoneOS-installateur.iso
+# L'étiquette « installateur » ne commence pas par « v » : le Centre de maintenance ne la
+# prend jamais pour une version de PalinGoneOS.
+
+name: Clé d'installation (image et outil)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "installer/**"
+      - "outils/cle/**"
+      - ".github/workflows/cle-usb.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write # nécessaire pour publier les fichiers
+
+concurrency:
+  group: cle-usb
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PUBLICATION: installateur
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  preparer:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Créer la publication « installateur » si elle n'existe pas encore
+        run: |
+          if ! gh release view "$PUBLICATION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$PUBLICATION" --repo "$GITHUB_REPOSITORY" --target main --latest=false \
+              --title "Clé d'installation de PalinGoneOS" \
+              --notes "Pour créer la clé USB d'installation : téléchargez l'outil de votre système (Windows, macOS ou Linux) et lancez-le. Il télécharge l'image, l'écrit sur la clé et la vérifie. Mis à jour automatiquement."
+          fi
+
+  image:
+    needs: preparer
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Libérer de la place
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Installer Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Construire l'image de la clé
+        run: nix build .#iso --print-build-logs
+
+      - name: Vérifier la taille et calculer l'empreinte
+        run: |
+          mkdir -p publier
+          cp result/iso/PalinGoneOS-installateur.iso publier/
+          taille="$(stat -c %s publier/PalinGoneOS-installateur.iso)"
+          echo "Taille de l'image : $((taille / 1000 / 1000)) Mo"
+          # GitHub refuse les fichiers de plus de 2 Gio dans une publication.
+          if [ "$taille" -ge 2147483648 ]; then
+            echo "::error::L'image dépasse 2 Gio : GitHub ne peut pas la publier."
+            exit 1
+          fi
+          (cd publier && sha256sum PalinGoneOS-installateur.iso > PalinGoneOS-installateur.iso.sha256)
+          cat publier/PalinGoneOS-installateur.iso.sha256
+
+      - name: Publier l'image
+        run: gh release upload "$PUBLICATION" publier/* --repo "$GITHUB_REPOSITORY" --clobber
+
+  outil:
+    needs: preparer
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            nom: PalinGoneOS-Cle-Windows.exe
+          - os: macos-latest
+            nom: PalinGoneOS-Cle-macOS
+          - os: ubuntu-22.04 # ancien Ubuntu : l'outil marche aussi sur les Linux plus anciens
+            nom: PalinGoneOS-Cle-Linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Installer Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Installer Textual et PyInstaller
+        run: python -m pip install "textual==8.2.8" certifi pyinstaller
+
+      - name: Fabriquer l'outil (un seul fichier, rien à installer)
+        run: |
+          nom="${{ matrix.nom }}"
+          pyinstaller --onefile --noconfirm --name "${nom%.exe}" \
+            --paths installer/ui \
+            --add-data "installer/ui/entete.ansi:." --add-data "installer/ui/logo.ansi:." \
+            --collect-all textual --collect-all rich --collect-data certifi \
+            outils/cle/palingoneos_cle.py
+          ls -la dist
+
+      - name: Publier l'outil
+        run: gh release upload "$PUBLICATION" "dist/${{ matrix.nom }}" --repo "$GITHUB_REPOSITORY" --clobber

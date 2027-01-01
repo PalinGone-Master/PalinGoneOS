@@ -186,6 +186,10 @@ class AppPalinGone(App):
     Screen.compact #date {{ display: none; }}
     Screen.compact #etapes {{ margin-top: 0; }}
     Screen.compact #progression {{ margin-bottom: 0; }}
+    /* Très petits écrans (moins de 36 lignes) : plus d'en-tête du tout, l'étape reste
+       écrite dans le titre du cadre. */
+    Screen.mini #haut {{ display: none; }}
+    Screen.mini #progression {{ margin-bottom: 0; }}
     Footer {{ background: {NOIR}; color: {LILAS}; }}
     Footer > .footer--key {{ background: {VIOLET}; color: {BLANC}; }}
     """
@@ -232,7 +236,7 @@ class AppPalinGone(App):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.screen.set_class(self.size.height < 46, "compact")
+        self._adapter()
         self.maj_heure()
         self.set_interval(1, self.maj_heure)
         self.maj_logo()
@@ -240,8 +244,12 @@ class AppPalinGone(App):
         self.demarrer()
 
     def on_resize(self) -> None:
-        self.screen.set_class(self.size.height < 46, "compact")
+        self._adapter()
         self.maj_logo()
+
+    def _adapter(self) -> None:
+        self.screen.set_class(self.size.height < 46, "compact")
+        self.screen.set_class(self.size.height < 36, "mini")
 
     def maj_logo(self) -> None:
         logo = self.query_one("#logo", Static)

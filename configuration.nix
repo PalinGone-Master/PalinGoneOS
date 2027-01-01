@@ -32,7 +32,7 @@
   #==============================================================================================================================
   # VERSION — le SEUL endroit à modifier pour publier une nouvelle version (doit correspondre au tag Git vX.Y.Z)
   #==============================================================================================================================
-  palingoneos.version = "0.31.51";   # nouvel installateur et nouveau logo
+  palingoneos.version = "0.31.52";   # outil de création de la clé USB
 
   # Activation de Nix Experimental
   nix.settings.experimental-features = [

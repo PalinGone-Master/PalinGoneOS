@@ -43,5 +43,27 @@
       modules = [ ./installer/iso.nix ];
     };
     packages.x86_64-linux.iso = self.nixosConfigurations.installer.config.system.build.isoImage;
+
+    # Outil qui télécharge la clé d'installation publiée et l'écrit sur une clé USB
+    # (voir outils/cle/). Depuis n'importe quel Linux avec Nix :
+    #   nix run github:PalinGone-Master/PalinGoneOS#cle
+    # (Windows et macOS : les fichiers à télécharger sur la page « Releases » de GitHub.)
+    packages.x86_64-linux.cle =
+      let
+        pkgs = nixpkgs.legacyPackages.x86_64-linux;
+        python = pkgs.python3.withPackages (p: [ p.textual p.certifi ]);
+      in
+      pkgs.writeShellApplication {
+        name = "palingoneos-cle";
+        runtimeInputs = [ python pkgs.util-linux pkgs.udisks ];
+        text = ''
+          export PGOS_ASSETS="${./installer/ui}"
+          exec python3 ${./outils/cle/palingoneos_cle.py} "$@"
+        '';
+      };
+    apps.x86_64-linux.cle = {
+      type = "app";
+      program = "${self.packages.x86_64-linux.cle}/bin/palingoneos-cle";
+    };
   };
 }
