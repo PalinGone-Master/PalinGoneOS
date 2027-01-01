@@ -1,2 +1,4 @@
 result
 result-*
+# Fichiers compilés de Python (créés en lançant les outils)
+__pycache__/

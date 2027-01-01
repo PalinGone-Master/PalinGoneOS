@@ -59,13 +59,15 @@ in
     #============================
     # Fastfetch PalinGoneOS
     #============================
-    environment.etc."palingoneos/ascii.txt".source = ./branding/ascii.txt;
+    # Le logo : le losange PalinGoneOS et son P, en demi-blocs de couleur (24 x 12 caractères).
+    # Fabriqué à partir du vrai logo ; « file-raw » = les couleurs sont dans le fichier.
+    environment.etc."palingoneos/logo.ansi".source = ./branding/logo.ansi;
     environment.etc."fastfetch/config.jsonc".text = builtins.toJSON {
       logo = {
-        source = "/etc/palingoneos/ascii.txt";
-        color = {
-          "1" = "bright_magenta";
-        };
+        type = "file-raw";
+        source = "/etc/palingoneos/logo.ansi";
+        width = 24;
+        height = 12;
         padding = {
           top = 0;
           left = 1;

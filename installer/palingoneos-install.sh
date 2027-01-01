@@ -1,8 +1,13 @@
 # shellcheck shell=bash
-# PalinGoneOS — installateur (mode texte, en français).
+# PalinGoneOS — moteur de l'installateur (en français).
 #
-# Lancé automatiquement au démarrage de la clé USB (voir installer/iso.nix).
-# Pour le relancer à la main : sudo palingoneos-install
+# Deux façons de s'en servir :
+#   - palingoneos-install-moteur            l'installateur en mode texte simple (secours) ;
+#   - palingoneos-install-moteur <étape>    une étape à la fois, appelée par l'interface
+#     (installer/ui/installateur.py) : verifier, internet, disques, contenu, valider,
+#     proposer-identifiant, preparer, materiel, compte, telecharger, installer,
+#     motdepasse, terminer.
+# La logique des disques est la même dans les deux cas (fonctions etape_* ci-dessous).
 #
 # Étapes : Internet → choix du disque → préparation du disque → détection du matériel
 #          → compte (nom affiché, identifiant, nom de la machine) → téléchargement de PalinGoneOS
@@ -13,6 +18,8 @@ CIBLE="/mnt"
 LOCAL="$CIBLE/etc/palingoneos-local"
 # Mémoire de secours (fichier d'échange) utilisée seulement pendant l'installation.
 ECHANGE="$CIBLE/.echange-installation"
+# Ce que les étapes se transmettent quand l'interface les appelle une par une.
+ETAT="/run/palingoneos-install"
 
 #==========================================
 # Affichage
@@ -226,9 +233,139 @@ corriger_identifiants() {
 }
 
 #==========================================
+# Étapes (communes au mode texte et à l'interface)
+#==========================================
+
+# Disques où l'on peut installer : tous sauf la clé USB de démarrage et la mémoire zram.
+# Une ligne par disque : chemin, taille lisible, taille en octets, modèle (séparés par des tabulations).
+lister_disques() {
+  local usb="" source_iso d
+  source_iso="$(findmnt -no SOURCE /iso 2>/dev/null || true)"
+  if [ -n "$source_iso" ]; then
+    usb="$(lsblk -no PKNAME "$source_iso" 2>/dev/null | head -n 1 || true)"
+  fi
+  while read -r d; do
+    printf '%s\t%s\t%s\t%s\n' "$d" "$(lsblk -dno SIZE "$d" | xargs)" \
+      "$(lsblk -bdno SIZE "$d" | xargs)" "$(lsblk -dno MODEL "$d" | xargs)"
+  done < <(lsblk -dpno NAME,TYPE | awk '$2 == "disk" { print $1 }' | grep -v -e '^/dev/zram' -e "^/dev/${usb:-AUCUN}\$" || true)
+}
+
+# Découpe, formate et monte le disque dans /mnt. Fixe BOOT et RACINE.
+etape_preparer() {
+  local disque="$1" parts verrou attente
+  liberer_disque "$disque"
+
+  # VERROU sur le disque pendant le découpage et le formatage.
+  # Sans lui, le système (udev) relit le disque en arrière-plan juste après le
+  # découpage, recrée les partitions… et peut effacer le formatage en cours.
+  # Avec le verrou, il attend qu'on ait fini.
+  exec {verrou}<"$disque"
+  flock -x "$verrou"
+
+  wipefs -af "$disque" >/dev/null
+  # Table GPT : 1 Go pour le démarrage (UEFI), le reste pour le système.
+  sfdisk --quiet --wipe always "$disque" <<'EOF'
+label: gpt
+size=1GiB, type=U, name="BOOT"
+type=L, name="PALINGONEOS"
+EOF
+  partx -u "$disque" 2>/dev/null || true # fait relire la nouvelle table au noyau
+  mapfile -t parts < <(lsblk -lnpo NAME,TYPE "$disque" | awk '$2 == "part" { print $1 }')
+  [ "${#parts[@]}" -eq 2 ] || stop "le disque n'a pas pu être préparé correctement."
+  BOOT="${parts[0]}"
+  RACINE="${parts[1]}"
+  # Attend (10 s au plus) que les deux partitions soient utilisables.
+  for attente in $(seq 1 20); do
+    if [ -b "$BOOT" ] && [ -b "$RACINE" ]; then break; fi
+    sleep 0.5
+  done
+  if ! [ -b "$BOOT" ] || ! [ -b "$RACINE" ]; then
+    stop "le disque n'a pas pu être préparé correctement ($attente essais)."
+  fi
+  # Efface ce qui pourrait rester de l'ancien contenu au début des nouvelles partitions.
+  wipefs -af "$BOOT" "$RACINE" >/dev/null
+  mkfs.fat -F 32 -n BOOT "$BOOT" >/dev/null
+  mkfs.ext4 -F -q -L palingoneos "$RACINE"
+  sync
+
+  # Fin du verrou : le système peut relire le disque, tout est déjà écrit.
+  flock -u "$verrou"
+  exec {verrou}<&-
+  udevadm settle
+
+  # Vérification avant d'aller plus loin.
+  [ "$(blkid -p -s TYPE -o value "$RACINE" || true)" = "ext4" ] || stop "le disque n'a pas pu être préparé correctement ($RACINE)."
+  [ "$(blkid -p -s TYPE -o value "$BOOT" || true)" = "vfat" ] || stop "le disque n'a pas pu être préparé correctement ($BOOT)."
+  mount -t ext4 "$RACINE" "$CIBLE"
+  mkdir -p "$CIBLE/boot"
+  mount -t vfat -o fmask=0077,dmask=0077 "$BOOT" "$CIBLE/boot"
+}
+
+# Fichier matériel et carte graphique. Entrées : BOOT, RACINE. Fixe NVIDIA_CONF et CARTE.
+etape_materiel() {
+  mkdir -p "$LOCAL"
+  # Fait mettre à jour la liste des identifiants de partitions (/dev/disk/by-uuid)
+  # avant que nixos-generate-config ne la lise.
+  udevadm trigger --action=change "$BOOT" "$RACINE" 2>/dev/null || true
+  udevadm settle
+  nixos-generate-config --root "$CIBLE" --show-hardware-config >"$LOCAL/hardware-configuration.nix" 2>/dev/null
+  corriger_identifiants "$LOCAL/hardware-configuration.nix" "$BOOT" "$RACINE"
+  detecter_nvidia "$(lspci -D -nn)" "$(cat /sys/class/dmi/id/chassis_type 2>/dev/null || echo 0)"
+}
+
+# machine.nix. Entrées : $1 nom affiché, $2 identifiant, $3 nom de la machine, NVIDIA_CONF.
+etape_compte() {
+  local nom="$1" identifiant="$2" machine="$3"
+  {
+    printf "# Réglages propres à CETTE machine, créés par l'installateur PalinGoneOS le %s.\n" "$(date +%d/%m/%Y)"
+    printf '# Les mises à jour ne modifient jamais ce fichier.\n'
+    printf '{\n'
+    printf '  palingoneos.utilisateur.identifiant = "%s";   # nom du compte (terminal, /home/%s)\n' "$identifiant" "$identifiant"
+    printf '  palingoneos.utilisateur.nom = "%s";   # nom affiché à la connexion\n' "$nom"
+    printf '  networking.hostName = "%s";   # nom de la machine sur le réseau\n' "$machine"
+    printf '%s' "$NVIDIA_CONF"
+    printf '}\n'
+  } >"$LOCAL/machine.nix"
+}
+
+# Dernière version publiée de PalinGoneOS, dans /mnt/etc/nixos. Fixe VERSION.
+etape_telecharger() {
+  rm -rf "$CIBLE/etc/nixos"
+  git clone --quiet "$DEPOT" "$CIBLE/etc/nixos"
+  VERSION="$(git -C "$CIBLE/etc/nixos" tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+  [ -n "$VERSION" ] || stop "impossible de trouver une version de PalinGoneOS à télécharger."
+  git -C "$CIBLE/etc/nixos" -c advice.detachedHead=false checkout --quiet "$VERSION"
+}
+
+# L'installation elle-même. Les options en plus ($@) vont à nixos-install
+# (l'interface ajoute --log-format internal-json pour suivre la progression).
+etape_installer() {
+  # La configuration est lue depuis la clé USB pendant l'installation :
+  # on lui montre le dossier local de la NOUVELLE machine.
+  if [ -e /etc/palingoneos-local ] && [ ! -L /etc/palingoneos-local ]; then
+    stop "la clé USB contient déjà un dossier /etc/palingoneos-local."
+  fi
+  ln -sfn "$LOCAL" /etc/palingoneos-local
+  # Mémoire de secours : Nix a besoin de plus de 4 Go de mémoire pour installer
+  # PalinGoneOS. Sans elle, sur un ordinateur avec peu de RAM, Linux arrête Nix
+  # en plein milieu (« Out of memory »). Fichier de 8 Go sur le nouveau disque,
+  # créé APRÈS la détection du matériel (sinon il serait noté dans la configuration)
+  # et supprimé à la fin.
+  if [ ! -e "$ECHANGE" ]; then
+    fallocate -l 8G "$ECHANGE"
+    chmod 600 "$ECHANGE"
+    mkswap "$ECHANGE" >/dev/null
+  fi
+  swapon "$ECHANGE" 2>/dev/null || true # déjà active si l'on recommence
+  nixos-install --impure --no-root-passwd --no-channel-copy "$@" --flake "$CIBLE/etc/nixos#palingoneos"
+  swapoff "$ECHANGE"
+  rm -f "$ECHANGE" /etc/palingoneos-local
+}
+
+#==========================================
 # Installation
 #==========================================
-main() {
+main_texte() {
   set -E
   trap 'sur_erreur $LINENO' ERR
 
@@ -267,12 +404,8 @@ main() {
 
   #------------------------------------------
   ecran "Étape 2/7 - Choix du disque"
-  local usb="" source_iso disques n disque taille octets go
-  source_iso="$(findmnt -no SOURCE /iso 2>/dev/null || true)"
-  if [ -n "$source_iso" ]; then
-    usb="$(lsblk -no PKNAME "$source_iso" 2>/dev/null | head -n 1 || true)"
-  fi
-  mapfile -t disques < <(lsblk -dpno NAME,TYPE | awk '$2 == "disk" { print $1 }' | grep -v -e '^/dev/zram' -e "^/dev/${usb:-AUCUN}\$" || true)
+  local disques n disque taille octets go
+  mapfile -t disques < <(lister_disques | cut -f1)
   [ "${#disques[@]}" -gt 0 ] || stop "aucun disque n'a été trouvé sur cet ordinateur."
 
   info "Disques trouvés (la clé USB n'apparaît pas dans la liste) :"
@@ -311,66 +444,13 @@ main() {
   #------------------------------------------
   ecran "Étape 3/7 - Préparation du disque"
   info "Préparation en cours..."
-  local parts boot racine verrou attente
-  liberer_disque "$disque"
-
-  # VERROU sur le disque pendant le découpage et le formatage.
-  # Sans lui, le système (udev) relit le disque en arrière-plan juste après le
-  # découpage, recrée les partitions… et peut effacer le formatage en cours.
-  # Avec le verrou, il attend qu'on ait fini.
-  exec {verrou}<"$disque"
-  flock -x "$verrou"
-
-  wipefs -af "$disque" >/dev/null
-  # Table GPT : 1 Go pour le démarrage (UEFI), le reste pour le système.
-  sfdisk --quiet --wipe always "$disque" <<'EOF'
-label: gpt
-size=1GiB, type=U, name="BOOT"
-type=L, name="PALINGONEOS"
-EOF
-  partx -u "$disque" 2>/dev/null || true # fait relire la nouvelle table au noyau
-  mapfile -t parts < <(lsblk -lnpo NAME,TYPE "$disque" | awk '$2 == "part" { print $1 }')
-  [ "${#parts[@]}" -eq 2 ] || stop "le disque n'a pas pu être préparé correctement."
-  boot="${parts[0]}"
-  racine="${parts[1]}"
-  # Attend (10 s au plus) que les deux partitions soient utilisables.
-  for attente in $(seq 1 20); do
-    if [ -b "$boot" ] && [ -b "$racine" ]; then break; fi
-    sleep 0.5
-  done
-  if ! [ -b "$boot" ] || ! [ -b "$racine" ]; then
-    stop "le disque n'a pas pu être préparé correctement ($attente essais)."
-  fi
-  # Efface ce qui pourrait rester de l'ancien contenu au début des nouvelles partitions.
-  wipefs -af "$boot" "$racine" >/dev/null
-  mkfs.fat -F 32 -n BOOT "$boot" >/dev/null
-  mkfs.ext4 -F -q -L palingoneos "$racine"
-  sync
-
-  # Fin du verrou : le système peut relire le disque, tout est déjà écrit.
-  flock -u "$verrou"
-  exec {verrou}<&-
-  udevadm settle
-
-  # Vérification avant d'aller plus loin.
-  [ "$(blkid -p -s TYPE -o value "$racine" || true)" = "ext4" ] || stop "le disque n'a pas pu être préparé correctement ($racine)."
-  [ "$(blkid -p -s TYPE -o value "$boot" || true)" = "vfat" ] || stop "le disque n'a pas pu être préparé correctement ($boot)."
-  mount -t ext4 "$racine" "$CIBLE"
-  mkdir -p "$CIBLE/boot"
-  mount -t vfat -o fmask=0077,dmask=0077 "$boot" "$CIBLE/boot"
+  etape_preparer "$disque"
   fait "Disque préparé"
 
   #------------------------------------------
   ecran "Étape 4/7 - Détection du matériel"
   info "Détection en cours..."
-  mkdir -p "$LOCAL"
-  # Fait mettre à jour la liste des identifiants de partitions (/dev/disk/by-uuid)
-  # avant que nixos-generate-config ne la lise.
-  udevadm trigger --action=change "$boot" "$racine" 2>/dev/null || true
-  udevadm settle
-  nixos-generate-config --root "$CIBLE" --show-hardware-config >"$LOCAL/hardware-configuration.nix" 2>/dev/null
-  corriger_identifiants "$LOCAL/hardware-configuration.nix" "$boot" "$racine"
-  detecter_nvidia "$(lspci -D -nn)" "$(cat /sys/class/dmi/id/chassis_type 2>/dev/null || echo 0)"
+  etape_materiel
   fait "Matériel détecté"
   fait "Carte graphique : $CARTE"
 
@@ -411,28 +491,15 @@ EOF
     info "Ce nom n'est pas possible. Utilisez des minuscules, des chiffres et des tirets"
     info "(pas de tiret au début ni à la fin)."
   done
-  {
-    printf "# Réglages propres à CETTE machine, créés par l'installateur PalinGoneOS le %s.\n" "$(date +%d/%m/%Y)"
-    printf '# Les mises à jour ne modifient jamais ce fichier.\n'
-    printf '{\n'
-    printf '  palingoneos.utilisateur.identifiant = "%s";   # nom du compte (terminal, /home/%s)\n' "$identifiant" "$identifiant"
-    printf '  palingoneos.utilisateur.nom = "%s";   # nom affiché à la connexion\n' "$nom"
-    printf '  networking.hostName = "%s";   # nom de la machine sur le réseau\n' "$machine"
-    printf '%s' "$NVIDIA_CONF"
-    printf '}\n'
-  } >"$LOCAL/machine.nix"
+  etape_compte "$nom" "$identifiant" "$machine"
   fait "Compte : $nom (identifiant : $identifiant)"
   fait "Nom de la machine : $machine"
 
   #------------------------------------------
   ecran "Étape 6/7 - Téléchargement de PalinGoneOS"
   info "Recherche de la dernière version..."
-  local version
-  git clone --quiet "$DEPOT" "$CIBLE/etc/nixos"
-  version="$(git -C "$CIBLE/etc/nixos" tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
-  [ -n "$version" ] || stop "impossible de trouver une version de PalinGoneOS à télécharger."
-  git -C "$CIBLE/etc/nixos" -c advice.detachedHead=false checkout --quiet "$version"
-  fait "PalinGoneOS $version téléchargé"
+  etape_telecharger
+  fait "PalinGoneOS $VERSION téléchargé"
 
   #------------------------------------------
   ecran "Étape 7/7 - Installation"
@@ -440,26 +507,7 @@ EOF
   info "selon la vitesse de votre connexion."
   attention "Laissez l'ordinateur allumé et branché jusqu'à la fin."
   echo
-  # La configuration est lue depuis la clé USB pendant l'installation :
-  # on lui montre le dossier local de la NOUVELLE machine.
-  if [ -e /etc/palingoneos-local ] && [ ! -L /etc/palingoneos-local ]; then
-    stop "la clé USB contient déjà un dossier /etc/palingoneos-local."
-  fi
-  ln -sfn "$LOCAL" /etc/palingoneos-local
-  # Mémoire de secours : Nix a besoin de plus de 4 Go de mémoire pour installer
-  # PalinGoneOS. Sans elle, sur un ordinateur avec peu de RAM, Linux arrête Nix
-  # en plein milieu (« Out of memory »). Fichier de 8 Go sur le nouveau disque,
-  # créé APRÈS la détection du matériel (sinon il serait noté dans la configuration)
-  # et supprimé à la fin.
-  if [ ! -e "$ECHANGE" ]; then
-    fallocate -l 8G "$ECHANGE"
-    chmod 600 "$ECHANGE"
-    mkswap "$ECHANGE" >/dev/null
-  fi
-  swapon "$ECHANGE"
-  nixos-install --impure --no-root-passwd --no-channel-copy --flake "$CIBLE/etc/nixos#palingoneos"
-  swapoff "$ECHANGE"
-  rm -f "$ECHANGE" /etc/palingoneos-local
+  etape_installer
   fait "Logiciels installés"
 
   #------------------------------------------
@@ -483,4 +531,92 @@ EOF
   systemctl reboot
 }
 
-main "$@"
+#==========================================
+# Les étapes une par une (appelées par l'interface)
+#==========================================
+# Ce qu'une étape transmet aux suivantes (partitions, carte graphique).
+garder() { mkdir -p "$ETAT" && printf '%s=%q\n' "$1" "$2" >>"$ETAT/etat"; }
+reprendre() {
+  # shellcheck source=/dev/null
+  if [ -f "$ETAT/etat" ]; then . "$ETAT/etat"; fi
+}
+
+etape() {
+  set -E
+  trap 'sur_erreur $LINENO' ERR
+  local quoi="$1"
+  shift
+  case "$quoi" in
+    verifier)
+      [ "$(id -u)" -eq 0 ] || stop "il faut lancer l'installation avec la commande : sudo palingoneos-install"
+      [ -d /sys/firmware/efi ] || stop "la clé n'a pas démarré en mode UEFI. Redémarrez l'ordinateur et, dans le menu de démarrage, choisissez l'entrée de la clé qui commence par « UEFI »."
+      ;;
+    internet)
+      # Code de sortie : 0 = connecté, 1 = pas d'Internet (sans message d'erreur).
+      if git ls-remote --tags "$DEPOT" >/dev/null 2>&1; then exit 0; else exit 1; fi
+      ;;
+    disques)
+      lister_disques
+      ;;
+    contenu)
+      lsblk -o NAME,SIZE,FSTYPE,LABEL "$1"
+      ;;
+    valider)
+      # Code de sortie : 0 = accepté, 1 = refusé (sans message d'erreur).
+      local ok=1
+      case "$1" in
+        nom) if nom_valide "$2"; then ok=0; fi ;;
+        identifiant) if identifiant_valide "$2"; then ok=0; fi ;;
+        machine) if machine_valide "$2"; then ok=0; fi ;;
+      esac
+      exit "$ok"
+      ;;
+    proposer-identifiant)
+      local p
+      p="$(identifiant_depuis "$1")"
+      identifiant_valide "$p" || p="utilisateur"
+      printf '%s\n' "$p"
+      ;;
+    preparer)
+      rm -rf "$ETAT"
+      etape_preparer "$1"
+      garder BOOT "$BOOT"
+      garder RACINE "$RACINE"
+      ;;
+    materiel)
+      reprendre
+      etape_materiel
+      garder NVIDIA_CONF "$NVIDIA_CONF"
+      printf 'CARTE=%s\n' "$CARTE"
+      ;;
+    compte)
+      reprendre
+      etape_compte "$1" "$2" "$3"
+      ;;
+    telecharger)
+      etape_telecharger
+      printf 'VERSION=%s\n' "$VERSION"
+      ;;
+    installer)
+      etape_installer "$@"
+      ;;
+    motdepasse)
+      # Le mot de passe arrive sur l'entrée standard (jamais en argument : il serait visible).
+      local mdp
+      IFS= read -r mdp
+      printf '%s:%s\n' "$1" "$mdp" | nixos-enter --root "$CIBLE" -c "chpasswd" >/dev/null
+      ;;
+    terminer)
+      umount -R "$CIBLE"
+      ;;
+    *)
+      stop "étape inconnue : $quoi"
+      ;;
+  esac
+}
+
+if [ "$#" -eq 0 ] || [ "$1" = texte ]; then
+  main_texte
+else
+  etape "$@"
+fi

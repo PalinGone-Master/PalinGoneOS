@@ -32,7 +32,7 @@
   #==============================================================================================================================
   # VERSION — le SEUL endroit à modifier pour publier une nouvelle version (doit correspondre au tag Git vX.Y.Z)
   #==============================================================================================================================
-  palingoneos.version = "0.31.50";   # mise à jour automatique des logiciels du 01/01/2027
+  palingoneos.version = "0.31.51";   # nouvel installateur et nouveau logo
 
   # Activation de Nix Experimental
   nix.settings.experimental-features = [
