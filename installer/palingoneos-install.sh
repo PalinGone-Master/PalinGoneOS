@@ -332,7 +332,7 @@ etape_compte() {
 etape_telecharger() {
   rm -rf "$CIBLE/etc/nixos"
   git clone --quiet "$DEPOT" "$CIBLE/etc/nixos"
-  VERSION="$(git -C "$CIBLE/etc/nixos" tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+  VERSION="$(git -C "$CIBLE/etc/nixos" tag --list 'v*' | grep -E '^v([0-9]+\.[0-9]{2}|[0-9]+\.[0-9]+\.[0-9]+)$' | sort -V | tail -n 1 || true)"
   [ -n "$VERSION" ] || stop "impossible de trouver une version de PalinGoneOS à télécharger."
   git -C "$CIBLE/etc/nixos" -c advice.detachedHead=false checkout --quiet "$VERSION"
 }

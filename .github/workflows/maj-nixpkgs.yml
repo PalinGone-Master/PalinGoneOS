@@ -2,10 +2,11 @@
 #
 # Le 1er et le 15 de chaque mois (ou à la demande : onglet Actions → « Run workflow ») :
 #   1. met à jour flake.lock (nix flake update) ;
-#   2. s'il y a du nouveau, monte la version (ex. 0.31.25 → 0.31.26) ;
+#   2. s'il y a du nouveau, monte la version (ex. 31.01 → 31.02) et écrit ses nouveautés
+#      dans NOUVEAUTES.md (liste des logiciels connus mis à jour, ex. « Firefox 146 → 147 ») ;
 #   3. construit le système COMPLET, comme `pgos-rebuild` : une fois en configuration
 #      standard, une fois avec le pilote NVIDIA 580 (machines GTX 9xx/10xx) ;
-#   4. SEULEMENT si tout se construit : enregistre, pose l'étiquette vX.Y.Z et publie.
+#   4. SEULEMENT si tout se construit : enregistre, pose l'étiquette v31.02 et publie.
 #      Les Centres de mise à jour proposent alors la nouvelle version.
 # Si une étape échoue, RIEN n'est publié et GitHub envoie un e-mail.
 
@@ -58,6 +59,9 @@ jobs:
       - name: Mettre à jour les logiciels (flake.lock)
         id: maj
         run: |
+          # Version de nixpkgs AVANT la mise à jour (pour la liste des logiciels mis à jour).
+          ancien="$(jq -r '.nodes.nixpkgs.locked.rev' flake.lock)"
+          echo "ancien=$ancien" >> "$GITHUB_OUTPUT"
           nix flake update
           if git diff --quiet flake.lock; then
             echo "Rien de nouveau dans nixpkgs : aucune version publiée."
@@ -76,6 +80,14 @@ jobs:
           echo "Nouvelle version : $nouvelle"
           echo "nouvelle=$nouvelle" >> "$GITHUB_OUTPUT"
           echo "date=$date_maj" >> "$GITHUB_OUTPUT"
+
+      - name: Écrire les nouveautés (logiciels mis à jour)
+        if: steps.maj.outputs.nouveau == 'oui'
+        env:
+          ANCIEN: ${{ steps.maj.outputs.ancien }}
+        run: |
+          nouveau="$(jq -r '.nodes.nixpkgs.locked.rev' flake.lock)"
+          python3 .github/ci/nouveautes-logiciels.py NOUVEAUTES.md "$ANCIEN" "$nouveau"
 
       - name: Préparer une machine fictive (fichier matériel)
         if: steps.maj.outputs.nouveau == 'oui'
@@ -105,7 +117,7 @@ jobs:
         run: |
           git config user.name "PalinGoneOS (mise à jour automatique)"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add flake.lock configuration.nix
+          git add flake.lock configuration.nix NOUVEAUTES.md
           git commit -m "v$NOUVELLE : mise à jour automatique des logiciels du $DATE_MAJ"
           git tag "v$NOUVELLE"
           git push origin main

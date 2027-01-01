@@ -1,5 +1,5 @@
 {
-  description = "PalinGoneOS Welcome & Updater (Rust/Iced Application)";
+  description = "PalinGoneOS — Centre de maintenance (Rust/Iced)";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   inputs.flake-utils.url = "github:numtide/flake-utils";
@@ -12,7 +12,7 @@
       {
         packages.palin-gone-os-updater = pkgs.rustPlatform.buildRustPackage {
           pname = "palin-gone-os-updater";
-          version = "1.2.0";
+          version = "2.0.0";
           src = ./.;
 
           cargoLock = {
@@ -51,7 +51,7 @@
             done
 
 wrapProgram $out/bin/palin-gone-os-updater \
-  --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.git pkgs.nixos-rebuild ]}" \
+  --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.git pkgs.curl ]}" \
   --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath [
     pkgs.wayland
     pkgs.libxkbcommon

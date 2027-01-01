@@ -45,7 +45,7 @@ let
         exit 0
       fi
       derniere="$(printf '%s\n' "$publiees" |
-        sed -nE 's|.*refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$|\1|p' | sort -V | tail -n 1)"
+        sed -nE 's#.*refs/tags/v([0-9]+\.[0-9]{2}|[0-9]+\.[0-9]+\.[0-9]+)$#\1#p' | sort -V | tail -n 1)"
 
       if [ "$TEST" = 0 ]; then
         # Rien de nouveau ?
@@ -81,9 +81,9 @@ let
         --wait \
         --icon="${updater}/share/icons/hicolor/512x512/apps/palin-gone-os-updater.png" \
         --action=default="Ouvrir le Centre de maintenance" \
-        --action=ouvrir="Mettre à jour" \
+        --action=ouvrir="Voir les nouveautés" \
         "Mise à jour disponible" \
-        "PalinGoneOS ''${derniere:-} est prête. Cliquez ici pour l'installer." || true)"
+        "PalinGoneOS ''${derniere:-} est prête. Cliquez ici pour découvrir ce qui change et l'installer." || true)"
 
       if [ "$choix" = default ] || [ "$choix" = ouvrir ]; then
         # systemd-run : le Centre vit dans sa propre unité, indépendante de cette vérification.

@@ -1,8 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=PalinGoneOS Welcome & Updater
-Comment=Bienvenue et mise à jour de PalinGoneOS
+Name=Centre de maintenance
+GenericName=Mises à jour de PalinGoneOS
+Comment=Mettre à jour PalinGoneOS et voir les nouveautés
 Exec=palin-gone-os-updater
 Icon=system-software-update
 Categories=System;Settings;
+Keywords=mise à jour;update;nouveautés;PalinGoneOS;
 Terminal=false

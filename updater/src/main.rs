@@ -1,554 +1,922 @@
-//! PalinGoneOS — Centre de mise à jour.
+//! PalinGoneOS — Centre de maintenance (mises à jour du système).
 //!
 //! Fonctionnement :
 //!   1. Vérification : `git ls-remote --tags` sur le dépôt de /etc/nixos (aucune écriture,
-//!      aucun droit root), comparaison semver avec /etc/palingoneos/version.
-//!   2. Mise à jour : démarre l'unité systemd `palingoneos-update@X.Y.Z.service`
+//!      aucun droit root), comparée à /etc/palingoneos/version.
+//!   2. Nouveautés : NOUVEAUTES.md de la version proposée, lu sur GitHub (ou, pour la
+//!      version installée, dans /etc/nixos).
+//!   3. Mise à jour : démarre l'unité systemd `palingoneos-update@VERSION.service`
 //!      (autorisée par polkit pour le groupe wheel, voir palingoneos-update.nix).
 //!      C'est cette unité, et non l'interface, qui tourne en root.
-//!   3. Les logs sont suivis en direct via `journalctl -f`, l'interface ne se fige jamais.
+//!   4. Avancement : son journal est suivi en direct (`journalctl -f`) ; le service y écrit
+//!      des lignes « @progres » et « @element » qui donnent la vraie barre de progression.
+//!
+//! Démonstration sans rien toucher : PGOS_SIMULATION=1 (ou a_jour, echec, erreur).
 
+mod dessins;
+mod logo;
+mod nouveautes;
+mod suivi;
+mod version;
+
+use dessins::*;
+use iced::font::Weight;
 use iced::futures::channel::{mpsc, oneshot};
 use iced::futures::{SinkExt, StreamExt};
-use iced::widget::{button, column, container, image, row, scrollable, text, Space};
-use iced::{
-    executor, subscription, theme, Alignment, Application, Color, Command, Element, Font, Length,
-    Settings, Size, Subscription, Theme,
+use iced::widget::{
+    button, canvas, column, container, horizontal_space, rich_text, row, scrollable, span, stack, text,
+    vertical_space, Space,
 };
-use std::any::TypeId;
-use std::fmt;
+use iced::{
+    border, gradient, Alignment, Background, Border, Color, Element, Font, Length, Radians, Shadow,
+    Size, Subscription, Task, Theme, Vector,
+};
+use nouveautes::{Bloc, Section};
 use std::io::{BufRead, BufReader};
 use std::process::{Command as Proc, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use suivi::Suivi;
+use version::Version;
 
-const VERSION_FILE: &str = "/etc/palingoneos/version";
-const FLAKE_DIR: &str = "/etc/nixos";
-const MAX_LOG_LINES: usize = 5000;
+const FICHIER_VERSION: &str = "/etc/palingoneos/version";
+const DEPOT: &str = "/etc/nixos";
+const MAX_LIGNES_JOURNAL: usize = 5000;
 
-/// Couleur de marque PalinGoneOS (le violet du losange et du "OS" du logo).
-const BRAND_PURPLE: Color = Color::from_rgb(0x7A as f32 / 255.0, 0.0, 0x7A as f32 / 255.0);
+const ICONE: &[u8] = include_bytes!("../branding/icon-128x128.rgba");
+const TAILLE_ICONE: u32 = 128;
 
-/// Logo "PalinGoneOS" (losange + texte), affiché en haut de la fenêtre à la place
-/// du texte "Bienvenue sur PalinGoneOS". Pixels bruts (RGBA), préparés à l'avance
-/// depuis le logo officiel : pas de décodage d'image nécessaire au démarrage.
-const WORDMARK_BYTES: &[u8] = include_bytes!("../branding/wordmark-480x122.rgba");
-const WORDMARK_WIDTH: u32 = 480;
-const WORDMARK_HEIGHT: u32 = 122;
+const EXEMPLE_NOUVEAUTES: &str = "## 31.02 — 15 janvier 2027\n\nVos logiciels passent à leurs dernières versions, avec tous les correctifs de sécurité.\n\n- Firefox 146.0 → 147.0\n- Google Chrome 158.0 → 159.0\n- **Bureau COSMIC** 1.11 → 1.12\n- Noyau Linux 6.18.65 → 6.18.71\n\nRien à faire de votre côté : lancez la mise à jour, et laissez l'ordinateur branché.\n\n## 31.01 — 1er janvier 2027\n\nBonne année ! Pour bien la commencer, PalinGoneOS passe en version **31.01**.\n\n- **Un tout nouveau Centre de maintenance**, avec les nouveautés et une vraie barre de progression.\n- **Le pavé numérique est activé** dès l'écran de connexion.\n";
 
-/// Icône de la fenêtre (barre de titre / barre des tâches), même origine que le logo.
-const ICON_BYTES: &[u8] = include_bytes!("../branding/icon-128x128.rgba");
-const ICON_SIZE: u32 = 128;
-
-/// Thème sombre personnalisé : mêmes couleurs que le thème sombre par défaut d'iced,
-/// mais avec la couleur d'accent (boutons...) remplacée par le violet PalinGoneOS.
-fn brand_theme() -> Theme {
-    let dark = theme::Palette::DARK;
-    Theme::custom(
-        "PalinGoneOS".to_string(),
-        theme::Palette {
-            primary: BRAND_PURPLE,
-            ..dark
-        },
-    )
-}
-
-fn window_icon() -> Option<iced::window::Icon> {
-    iced::window::icon::from_rgba(ICON_BYTES.to_vec(), ICON_SIZE, ICON_SIZE).ok()
+fn simulation() -> Option<String> {
+    std::env::var("PGOS_SIMULATION").ok().filter(|s| !s.is_empty() && s != "0")
 }
 
 fn main() -> iced::Result {
     if std::env::var("WGPU_BACKEND").is_err() {
         std::env::set_var("WGPU_BACKEND", "vulkan,gl");
     }
-
-    UpdaterApp::run(Settings {
-        window: iced::window::Settings {
-            size: Size::new(650.0, 500.0),
-            resizable: false,
-            decorations: true,
-            icon: window_icon(),
+    iced::application("PalinGoneOS — Centre de maintenance", Centre::update, Centre::view)
+        .subscription(Centre::subscription)
+        .theme(|_| theme())
+        .window(iced::window::Settings {
+            size: Size::new(880.0, 660.0),
+            min_size: Some(Size::new(760.0, 580.0)),
+            icon: iced::window::icon::from_rgba(ICONE.to_vec(), TAILLE_ICONE, TAILLE_ICONE).ok(),
             ..Default::default()
-        },
-        ..Default::default()
-    })
+        })
+        .font(include_bytes!("../branding/polices/Poppins-Regular.ttf").as_slice())
+        .font(include_bytes!("../branding/polices/Poppins-Medium.ttf").as_slice())
+        .font(include_bytes!("../branding/polices/Poppins-Bold.ttf").as_slice())
+        .font(include_bytes!("../branding/polices/Poppins-Light.ttf").as_slice())
+        .default_font(POPPINS)
+        // Pas d'anticrénelage MSAA : sur les machines sans vraie carte graphique (rendu logiciel),
+        // il fait disparaître les dessins. PGOS_AA=1 pour le réactiver.
+        .antialiasing(std::env::var("PGOS_AA").is_ok())
+        .run_with(Centre::new)
 }
 
-// ---------------------------------------------------------------------------
-// Versions (semver X.Y.Z strict : « 0.9.0 » < « 0.30.10 », contrairement aux String)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct Version(u32, u32, u32);
-
-impl Version {
-    /// Accepte « 0.30.10 » et « v0.30.10 ». Refuse tout le reste (« 1.0 », « 1.0-beta »…),
-    /// pour rester aligné avec la validation du script côté système.
-    fn parse(s: &str) -> Option<Self> {
-        let mut parts = s.trim().trim_start_matches('v').split('.');
-        let major = parts.next()?.parse::<u32>().ok()?;
-        let minor = parts.next()?.parse::<u32>().ok()?;
-        let patch = parts.next()?.parse::<u32>().ok()?;
-        if parts.next().is_some() {
-            return None;
-        }
-        Some(Self(major, minor, patch))
-    }
+fn theme() -> Theme {
+    Theme::custom(
+        "PalinGoneOS".to_string(),
+        iced::theme::Palette { background: NOIR, text: BLANC, primary: VIOLET, success: VERT, danger: ROUGE },
+    )
 }
 
-impl fmt::Display for Version {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{}.{}", self.0, self.1, self.2)
-    }
-}
-
-fn current_version() -> Result<Version, String> {
-    let raw = std::fs::read_to_string(VERSION_FILE)
-        .map_err(|e| format!("Impossible de lire {VERSION_FILE} : {e}"))?;
-    Version::parse(&raw).ok_or_else(|| format!("Version installée illisible : « {} »", raw.trim()))
-}
-
-// ---------------------------------------------------------------------------
-// Vérification des mises à jour (bloquante -> exécutée hors du thread de l'interface)
-// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------
+// Vérification et nouveautés (bloquant : exécuté hors de l'interface)
+// ---------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-enum CheckOutcome {
-    UpToDate { current: Version },
-    Available { current: Version, latest: Version },
+enum Resultat {
+    AJour { actuelle: Version },
+    Disponible { actuelle: Version, cible: Version },
 }
 
-fn check_updates() -> Result<CheckOutcome, String> {
-    let current = current_version()?;
-
-    let out = Proc::new("git")
-        .args([
-            // /etc/nixos appartient à root : sans ça, git refuse d'y travailler (« dubious ownership »).
-            "-c",
-            &format!("safe.directory={FLAKE_DIR}"),
-            // Abandonne au lieu de rester bloqué sur un réseau capricieux.
-            "-c",
-            "http.lowSpeedLimit=1000",
-            "-c",
-            "http.lowSpeedTime=15",
-            "-C",
-            FLAKE_DIR,
-            "ls-remote",
-            "--tags",
-            "--refs",
-            "origin",
-            "v*",
-        ])
+fn git() -> Proc {
+    let mut c = Proc::new("git");
+    c.args(["-c", &format!("safe.directory={DEPOT}"), "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=15", "-C", DEPOT])
         .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    c
+}
+
+fn version_installee() -> Result<Version, String> {
+    if let Some(s) = simulation() {
+        return Ok(Version::parse(if s == "a_jour" { "31.02" } else { "31.01" }).unwrap());
+    }
+    let brut = std::fs::read_to_string(FICHIER_VERSION).map_err(|e| format!("Impossible de lire {FICHIER_VERSION} : {e}"))?;
+    Version::parse(&brut).ok_or_else(|| format!("Version installée illisible : « {} »", brut.trim()))
+}
+
+fn verifier() -> Result<Resultat, String> {
+    if let Some(s) = simulation() {
+        std::thread::sleep(Duration::from_millis(2200));
+        let actuelle = version_installee()?;
+        return match s.as_str() {
+            "erreur" => Err("fatal: unable to access 'https://github.com/PalinGone-Master/PalinGoneOS/': Could not resolve host: github.com".into()),
+            "a_jour" => Ok(Resultat::AJour { actuelle }),
+            _ => Ok(Resultat::Disponible { actuelle, cible: Version::parse("31.02").unwrap() }),
+        };
+    }
+    let actuelle = version_installee()?;
+    let sortie = git()
+        .args(["ls-remote", "--tags", "--refs", "origin", "v*"])
         .output()
         .map_err(|e| format!("Impossible de lancer git : {e}"))?;
-
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!(
-            "Impossible de joindre le serveur de mises à jour.\nVérifiez votre connexion Internet.\n\n{}",
-            err.trim()
-        ));
+    if !sortie.status.success() {
+        return Err(String::from_utf8_lossy(&sortie.stderr).trim().to_string());
     }
-
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let latest = stdout
+    let cible = String::from_utf8_lossy(&sortie.stdout)
         .lines()
-        .filter_map(|line| line.split('\t').nth(1))
+        .filter_map(|l| l.split('\t').nth(1))
         .filter_map(|r| r.strip_prefix("refs/tags/"))
         .filter_map(Version::parse)
         .max();
-
-    Ok(match latest {
-        Some(latest) if latest > current => CheckOutcome::Available { current, latest },
-        _ => CheckOutcome::UpToDate { current },
+    Ok(match cible {
+        Some(cible) if cible > actuelle => Resultat::Disponible { actuelle, cible },
+        _ => Resultat::AJour { actuelle },
     })
 }
 
-/// Vrai si le noyau / l'initrd du système actif diffèrent de ceux du dernier démarrage.
-fn reboot_needed() -> bool {
-    ["kernel", "initrd", "kernel-modules"].iter().any(|name| {
-        let booted = std::fs::canonicalize(format!("/run/booted-system/{name}"));
-        let current = std::fs::canonicalize(format!("/run/current-system/{name}"));
-        matches!((booted, current), (Ok(a), Ok(b)) if a != b)
+/// « https://github.com/Proprio/Depot(.git) » ou « git@github.com:Proprio/Depot » → « Proprio/Depot ».
+fn depot_github(url: &str) -> Option<String> {
+    let reste = url.trim().split_once("github.com")?.1;
+    let reste = reste.trim_start_matches([':', '/']).trim_end_matches('/');
+    let reste = reste.strip_suffix(".git").unwrap_or(reste);
+    (reste.split('/').count() == 2).then(|| reste.to_string())
+}
+
+/// NOUVEAUTES.md de la version `v` : sur GitHub pour une version à venir, sur le disque sinon.
+fn lire_nouveautes(v: Version, distante: bool) -> Result<Vec<Section>, String> {
+    if simulation().is_some() {
+        std::thread::sleep(Duration::from_millis(500));
+        let texte = std::env::var("PGOS_NOUVEAUTES")
+            .ok()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .unwrap_or_else(|| EXEMPLE_NOUVEAUTES.to_string());
+        return Ok(nouveautes::lire(&texte));
+    }
+    let texte = if distante {
+        let url = git().args(["remote", "get-url", "origin"]).output().map_err(|e| e.to_string())?;
+        let depot = depot_github(&String::from_utf8_lossy(&url.stdout)).ok_or("dépôt hors de GitHub")?;
+        let adresse = format!("https://raw.githubusercontent.com/{depot}/v{v}/NOUVEAUTES.md");
+        let sortie = Proc::new("curl")
+            .args(["-fsSL", "--max-time", "20", &adresse])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("curl : {e}"))?;
+        if !sortie.status.success() {
+            return Err(String::from_utf8_lossy(&sortie.stderr).trim().to_string());
+        }
+        String::from_utf8_lossy(&sortie.stdout).into_owned()
+    } else {
+        std::fs::read_to_string(format!("{DEPOT}/NOUVEAUTES.md")).map_err(|e| e.to_string())?
+    };
+    Ok(nouveautes::lire(&texte))
+}
+
+fn redemarrage_necessaire() -> bool {
+    if simulation().is_some() {
+        return true;
+    }
+    ["kernel", "initrd", "kernel-modules"].iter().any(|nom| {
+        let demarre = std::fs::canonicalize(format!("/run/booted-system/{nom}"));
+        let actuel = std::fs::canonicalize(format!("/run/current-system/{nom}"));
+        matches!((demarre, actuel), (Ok(a), Ok(b)) if a != b)
     })
 }
 
-/// Exécute une fonction bloquante sur un thread dédié et rend le résultat en async.
-async fn blocking<T, F>(f: F) -> T
-where
-    T: Send + 'static,
-    F: FnOnce() -> T + Send + 'static,
-{
+async fn en_arriere_plan<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = oneshot::channel();
     std::thread::spawn(move || {
         let _ = tx.send(f());
     });
-    rx.await.expect("le thread de travail s'est arrêté brutalement")
+    rx.await.expect("le travail en arrière-plan s'est arrêté brutalement")
 }
 
-// ---------------------------------------------------------------------------
-// Mise à jour : lancement de l'unité systemd + suivi des logs
-// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------
+// Mise à jour : l'unité systemd et son journal
+// ---------------------------------------------------------------------------------------
 
-fn pipe_lines<R: std::io::Read + Send + 'static>(
-    reader: R,
-    tx: mpsc::UnboundedSender<Message>,
-) -> std::thread::JoinHandle<()> {
+fn lire_lignes<R: std::io::Read + Send + 'static>(r: R, tx: mpsc::UnboundedSender<Message>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        for line in BufReader::new(reader).lines().map_while(Result::ok) {
-            let _ = tx.unbounded_send(Message::UpdateLine(line));
+        for ligne in BufReader::new(r).lines().map_while(Result::ok) {
+            let _ = tx.unbounded_send(Message::Ligne(ligne));
         }
     })
 }
 
-fn run_update(version: Version, tx: mpsc::UnboundedSender<Message>) {
-    let unit = format!("palingoneos-update@{version}.service");
-    let say = |s: &str| {
-        let _ = tx.unbounded_send(Message::UpdateLine(s.to_string()));
+fn simuler_maj(cible: Version, echec: bool, tx: mpsc::UnboundedSender<Message>) {
+    let dire = |s: String, ms: u64| {
+        let _ = tx.unbounded_send(Message::Ligne(s));
+        std::thread::sleep(Duration::from_millis(ms));
     };
+    let logiciels = ["firefox-147.0", "google-chrome-159.0", "thunderbird-147.0", "libreoffice-25.8.4", "vlc-3.0.21", "steam-1.0.0.86", "cosmic-comp-1.12.0", "mesa-26.3.3", "linux-6.18.71", "discord-1.0.173"];
+    dire(format!("==> Téléchargement de la version {cible}"), 1500);
+    dire("==> Construction et activation du système (patience…)".into(), 300);
+    dire("building the system configuration...".into(), 2200);
+    let total = 48;
+    for i in 0..=total {
+        let nom = logiciels[i % logiciels.len()];
+        dire(format!("@element copying path '/nix/store/0123456789abcdfghijklmnpqrsvwxyz-{nom}' from 'https://cache.nixos.org'"), 0);
+        dire(format!("@progres {i} {total} 0 4"), 160);
+        if echec && i == 30 {
+            dire("error: unable to download 'https://cache.nixos.org/nar/1x2y.nar.xz': Couldn't resolve host name (6)".into(), 300);
+            dire("==> ÉCHEC : retour à la version précédente".into(), 200);
+            let _ = tx.unbounded_send(Message::MajFinie(false));
+            return;
+        }
+    }
+    for i in 1..=4 {
+        dire(format!("@element building '/nix/store/0123456789abcdfghijklmnpqrsvwxyz-etape-{i}.drv'"), 0);
+        dire(format!("@progres {total} {total} {i} 4"), 700);
+    }
+    dire("activating the configuration...".into(), 1200);
+    dire("setting up /etc...".into(), 1500);
+    dire("reloading user units for dylan...".into(), 1500);
+    dire("==> Mise à jour terminée".into(), 300);
+    let _ = tx.unbounded_send(Message::MajFinie(true));
+}
 
-    say(&format!("Démarrage de la mise à jour vers la version {version}…"));
+fn lancer_maj(cible: Version, tx: mpsc::UnboundedSender<Message>) {
+    if let Some(s) = simulation() {
+        return simuler_maj(cible, s == "echec", tx);
+    }
+    let unite = format!("palingoneos-update@{cible}.service");
+    let dire = |s: String| {
+        let _ = tx.unbounded_send(Message::Ligne(s));
+    };
+    dire(format!("Démarrage de la mise à jour vers la version {cible}…"));
 
-    // On suit le journal AVANT de lancer l'unité pour ne rien perdre (-n 0 : pas d'historique).
+    // On suit le journal AVANT de lancer l'unité, pour ne rien perdre (-n 0 : pas d'historique).
     let mut journal = Proc::new("journalctl")
-        .args(["-u", &unit, "-n", "0", "-f", "-o", "cat", "--no-pager"])
+        .args(["-u", &unite, "-n", "0", "-f", "-o", "cat", "--no-pager"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok();
-    let reader = journal
-        .as_mut()
-        .and_then(|j| j.stdout.take())
-        .map(|out| pipe_lines(out, tx.clone()));
+    let lecteur = journal.as_mut().and_then(|j| j.stdout.take()).map(|out| lire_lignes(out, tx.clone()));
 
-    // Pour une unité oneshot, « start » ne rend la main qu'à la fin (succès ou échec).
-    let result = Proc::new("systemctl").args(["start", &unit]).output();
+    // Pour une unité « oneshot », « start » ne rend la main qu'à la fin (succès ou échec).
+    let resultat = Proc::new("systemctl").args(["start", &unite]).output();
 
-    // Laisse au journal le temps de délivrer les dernières lignes.
     std::thread::sleep(Duration::from_millis(800));
     if let Some(j) = journal.as_mut() {
         let _ = j.kill();
         let _ = j.wait();
     }
-    if let Some(handle) = reader {
-        let _ = handle.join();
+    if let Some(l) = lecteur {
+        let _ = l.join();
     }
-
-    let success = match result {
+    let reussi = match resultat {
         Ok(out) => {
-            let err = String::from_utf8_lossy(&out.stderr);
-            for line in err.lines().filter(|l| !l.trim().is_empty()) {
-                say(line);
+            for l in String::from_utf8_lossy(&out.stderr).lines().filter(|l| !l.trim().is_empty()) {
+                dire(l.to_string());
             }
             out.status.success()
         }
         Err(e) => {
-            say(&format!("Impossible de lancer systemctl : {e}"));
+            dire(format!("Impossible de lancer systemctl : {e}"));
             false
         }
     };
-
-    let _ = tx.unbounded_send(Message::UpdateDone(success));
+    let _ = tx.unbounded_send(Message::MajFinie(reussi));
 }
 
-fn update_subscription(version: Version) -> Subscription<Message> {
-    struct UpdateJob;
-
-    subscription::channel(
-        (TypeId::of::<UpdateJob>(), version),
-        100,
-        move |mut output| async move {
+fn abonnement_maj(cible: Version) -> Subscription<Message> {
+    Subscription::run_with_id(
+        ("mise-a-jour", cible),
+        iced::stream::channel(100, move |mut sortie: mpsc::Sender<Message>| async move {
             let (tx, mut rx) = mpsc::unbounded::<Message>();
-            std::thread::spawn(move || run_update(version, tx));
-
-            while let Some(msg) = rx.next().await {
-                let done = matches!(msg, Message::UpdateDone(_));
-                let _ = output.send(msg).await;
-                if done {
+            std::thread::spawn(move || lancer_maj(cible, tx));
+            while let Some(m) = rx.next().await {
+                let fin = matches!(m, Message::MajFinie(_));
+                let _ = sortie.send(m).await;
+                if fin {
                     break;
                 }
             }
-
-            // Une subscription ne se termine jamais : elle est retirée quand l'état change.
-            loop {
-                iced::futures::future::pending::<()>().await;
-            }
-        },
+            // Un abonnement ne se termine pas : il est retiré quand l'écran change.
+            std::future::pending::<()>().await;
+        }),
     )
 }
 
-// ---------------------------------------------------------------------------
-// Application
-// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------
+// L'application
+// ---------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 enum Message {
-    Check,
-    Checked(Result<CheckOutcome, String>),
-    StartUpdate(Version),
-    UpdateLine(String),
-    UpdateDone(bool),
-    Reboot,
+    Verifier,
+    Verifie(Result<Resultat, String>),
+    Nouveautes(Result<Vec<Section>, String>),
+    Lancer(Version),
+    Ligne(String),
+    MajFinie(bool),
+    Animation(Instant),
+    Details,
+    Redemarrer,
+    Fermer,
 }
 
-enum State {
-    Checking,
-    UpToDate { current: Version },
-    CheckFailed { error: String },
-    Available { current: Version, latest: Version },
-    Updating { version: Version, logs: Vec<String> },
-    Finished { success: bool, reboot_needed: bool, logs: Vec<String> },
+enum Ecran {
+    Recherche,
+    AJour { actuelle: Version },
+    Disponible { actuelle: Version, cible: Version },
+    EnCours { cible: Version },
+    Fini { cible: Version, reussi: bool, redemarrage: bool },
+    EchecVerification { erreur: String },
 }
 
-struct UpdaterApp {
-    state: State,
+enum Notes {
+    Chargement,
+    Pretes(Vec<Section>),
+    Indisponibles,
 }
 
-fn logs_id() -> scrollable::Id {
-    scrollable::Id::new("logs")
+struct Centre {
+    ecran: Ecran,
+    debut: Instant,
+    maintenant: Instant,
+    changement: Instant,
+    notes: Notes,
+    suivi: Suivi,
+    affiche: f32,
+    journal: Vec<String>,
+    details: bool,
+    installee: Option<Version>,
 }
 
-impl UpdaterApp {
-    fn start_check() -> Command<Message> {
-        Command::perform(blocking(check_updates), Message::Checked)
-    }
+fn id_journal() -> scrollable::Id {
+    scrollable::Id::new("journal")
 }
 
-impl Application for UpdaterApp {
-    type Executor = executor::Default;
-    type Message = Message;
-    type Theme = Theme;
-    type Flags = ();
-
-    fn new(_flags: ()) -> (Self, Command<Message>) {
+impl Centre {
+    fn new() -> (Self, Task<Message>) {
+        let maintenant = Instant::now();
         (
-            Self { state: State::Checking },
-            Self::start_check(),
+            Self {
+                ecran: Ecran::Recherche,
+                debut: maintenant,
+                maintenant,
+                changement: maintenant,
+                notes: Notes::Chargement,
+                suivi: Suivi::default(),
+                affiche: 0.0,
+                journal: Vec::new(),
+                details: false,
+                installee: version_installee().ok(),
+            },
+            Task::perform(en_arriere_plan(verifier), Message::Verifie),
         )
     }
 
-    fn title(&self) -> String {
-        String::from("PalinGoneOS — Centre de Mise à Jour")
+    fn aller(&mut self, ecran: Ecran) {
+        self.ecran = ecran;
+        self.changement = Instant::now();
+        self.maintenant = self.changement;
     }
 
-    fn update(&mut self, message: Message) -> Command<Message> {
+    fn depuis_changement(&self) -> f32 {
+        self.maintenant.saturating_duration_since(self.changement).as_secs_f32()
+    }
+
+    fn t(&self) -> f32 {
+        self.maintenant.saturating_duration_since(self.debut).as_secs_f32()
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Check => {
-                self.state = State::Checking;
-                Self::start_check()
+            Message::Verifier => {
+                self.details = false;
+                self.notes = Notes::Chargement;
+                self.aller(Ecran::Recherche);
+                Task::perform(en_arriere_plan(verifier), Message::Verifie)
             }
-
-            Message::Checked(result) => {
-                // On ignore un résultat tardif si l'utilisateur a déjà lancé autre chose.
-                if !matches!(self.state, State::Checking) {
-                    return Command::none();
+            Message::Verifie(resultat) => {
+                if !matches!(self.ecran, Ecran::Recherche) {
+                    return Task::none();
                 }
-                self.state = match result {
-                    Ok(CheckOutcome::UpToDate { current }) => State::UpToDate { current },
-                    Ok(CheckOutcome::Available { current, latest }) => {
-                        State::Available { current, latest }
+                match resultat {
+                    Ok(Resultat::AJour { actuelle }) => {
+                        self.installee = Some(actuelle);
+                        self.aller(Ecran::AJour { actuelle });
+                        Task::perform(en_arriere_plan(move || lire_nouveautes(actuelle, false)), Message::Nouveautes)
                     }
-                    Err(error) => State::CheckFailed { error },
-                };
-                Command::none()
-            }
-
-            Message::StartUpdate(version) => {
-                self.state = State::Updating { version, logs: Vec::new() };
-                Command::none() // la subscription démarre toute seule (voir `subscription`)
-            }
-
-            Message::UpdateLine(line) => {
-                if let State::Updating { logs, .. } = &mut self.state {
-                    logs.push(line);
-                    if logs.len() > MAX_LOG_LINES {
-                        logs.drain(..logs.len() - MAX_LOG_LINES);
+                    Ok(Resultat::Disponible { actuelle, cible }) => {
+                        self.installee = Some(actuelle);
+                        self.aller(Ecran::Disponible { actuelle, cible });
+                        Task::perform(en_arriere_plan(move || lire_nouveautes(cible, true)), Message::Nouveautes)
                     }
-                    return scrollable::snap_to(logs_id(), scrollable::RelativeOffset::END);
+                    Err(erreur) => {
+                        self.aller(Ecran::EchecVerification { erreur });
+                        Task::none()
+                    }
                 }
-                Command::none()
             }
-
-            Message::UpdateDone(success) => {
-                let logs = match &mut self.state {
-                    State::Updating { logs, .. } => std::mem::take(logs),
-                    _ => return Command::none(),
+            Message::Nouveautes(r) => {
+                self.notes = match r {
+                    Ok(s) => Notes::Pretes(s),
+                    Err(_) => Notes::Indisponibles,
                 };
-                self.state = State::Finished {
-                    success,
-                    reboot_needed: success && reboot_needed(),
-                    logs,
+                Task::none()
+            }
+            Message::Lancer(cible) => {
+                self.suivi = Suivi::default();
+                self.affiche = 0.0;
+                self.journal.clear();
+                self.details = false;
+                self.aller(Ecran::EnCours { cible });
+                Task::none() // l'abonnement démarre tout seul (voir `subscription`)
+            }
+            Message::Ligne(ligne) => {
+                if let Ecran::EnCours { .. } = self.ecran {
+                    self.suivi.lire(&ligne);
+                    if let Some(l) = suivi::traduire(&ligne) {
+                        self.journal.push(l);
+                        if self.journal.len() > MAX_LIGNES_JOURNAL {
+                            self.journal.drain(..self.journal.len() - MAX_LIGNES_JOURNAL);
+                        }
+                        if self.details {
+                            return scrollable::snap_to(id_journal(), scrollable::RelativeOffset::END);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::MajFinie(reussi) => {
+                let cible = match self.ecran {
+                    Ecran::EnCours { cible } => cible,
+                    _ => return Task::none(),
                 };
-                scrollable::snap_to(logs_id(), scrollable::RelativeOffset::END)
+                if reussi {
+                    self.affiche = 100.0;
+                    self.installee = Some(cible);
+                }
+                self.details = !reussi;
+                self.aller(Ecran::Fini { cible, reussi, redemarrage: reussi && redemarrage_necessaire() });
+                scrollable::snap_to(id_journal(), scrollable::RelativeOffset::END)
             }
+            Message::Animation(instant) => {
+                self.maintenant = instant;
+                if let Ecran::EnCours { .. } = self.ecran {
+                    if let Some(cible) = self.suivi.cible() {
+                        // La barre rejoint doucement la valeur réelle, sans jamais reculer.
+                        self.affiche += ((cible - self.affiche) * 0.08).max(0.0);
+                    }
+                }
+                Task::none()
+            }
+            Message::Details => {
+                self.details = !self.details;
+                scrollable::snap_to(id_journal(), scrollable::RelativeOffset::END)
+            }
+            Message::Redemarrer => {
+                if simulation().is_none() {
+                    let _ = Proc::new("systemctl").arg("reboot").spawn();
+                }
+                Task::none()
+            }
+            Message::Fermer => iced::exit(),
+        }
+    }
 
-            Message::Reboot => {
-                let _ = Proc::new("systemctl").arg("reboot").spawn();
-                Command::none()
-            }
+    fn anime(&self) -> bool {
+        let recent = self.depuis_changement() < 1.2;
+        match self.ecran {
+            Ecran::Recherche | Ecran::EnCours { .. } => true,
+            Ecran::Fini { reussi: true, .. } => self.depuis_changement() < DUREE_CONFETTIS + 0.2,
+            _ => recent,
         }
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        match &self.state {
-            State::Updating { version, .. } => update_subscription(*version),
-            _ => Subscription::none(),
+        let mut abonnements = Vec::new();
+        if self.anime() {
+            abonnements.push(iced::time::every(Duration::from_millis(33)).map(Message::Animation));
+        }
+        if let Ecran::EnCours { cible } = self.ecran {
+            abonnements.push(abonnement_maj(cible));
+        }
+        Subscription::batch(abonnements)
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Affichage
+    // -----------------------------------------------------------------------------------
+
+    fn view(&self) -> Element<'_, Message> {
+        let t = self.t();
+        let occupe = matches!(self.ecran, Ecran::Recherche | Ecran::EnCours { .. });
+
+        let marque = rich_text([
+            span("PalinGone").font(poppins(Weight::Bold)).color(BLANC),
+            span("OS").font(poppins(Weight::Bold)).color(VIOLET_CLAIR),
+        ])
+        .size(28);
+        let mut entete = row![
+            canvas(Logo { t, respire: occupe, ondes: false }).width(58).height(58),
+            column![marque, text("Centre de maintenance").font(poppins(Weight::Light)).size(14).color(LILAS)].spacing(0),
+            horizontal_space(),
+        ]
+        .spacing(14)
+        .align_y(Alignment::Center);
+        if let Some(v) = self.installee {
+            entete = entete.push(pastille(format!("Version {v}"), false));
+        }
+
+        let voile = 1.0 - adoucir(self.depuis_changement() / 0.4);
+        let mut carte = stack![container(self.ecran_actuel(t)).padding(28).width(Length::Fill).height(Length::Fill)];
+        if voile > 0.0 {
+            carte = carte.push(canvas(Voile { opacite: voile, couleur: CARTE }).width(Length::Fill).height(Length::Fill));
+        }
+        let carte = container(carte).width(Length::Fill).height(Length::Fill).style(|_: &Theme| container::Style {
+            background: Some(Background::Color(CARTE)),
+            border: Border { color: alpha(VIOLET_CLAIR, 0.22), width: 1.0, radius: 18.0.into() },
+            shadow: Shadow { color: alpha(Color::BLACK, 0.45), offset: Vector::new(0.0, 10.0), blur_radius: 30.0 },
+            ..container::Style::default()
+        });
+
+        let page = container(column![entete, carte].spacing(20))
+            .padding(26)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_: &Theme| container::Style {
+                background: Some(Background::Gradient(iced::Gradient::Linear(
+                    gradient::Linear::new(Radians(std::f32::consts::PI))
+                        .add_stop(0.0, Color::from_rgb(0x1E as f32 / 255.0, 0x0C as f32 / 255.0, 0x24 as f32 / 255.0))
+                        .add_stop(0.55, NOIR)
+                        .add_stop(1.0, NOIR),
+                ))),
+                text_color: Some(BLANC),
+                ..container::Style::default()
+            });
+
+        match self.ecran {
+            Ecran::Fini { reussi: true, .. } if self.depuis_changement() < DUREE_CONFETTIS => stack![
+                page,
+                canvas(Confettis { t: self.depuis_changement() }).width(Length::Fill).height(Length::Fill)
+            ]
+            .into(),
+            _ => page.into(),
         }
     }
 
-    fn view(&self) -> Element<Message> {
-        let wordmark = image(image::Handle::from_pixels(
-            WORDMARK_WIDTH,
-            WORDMARK_HEIGHT,
-            WORDMARK_BYTES,
-        ))
-        .width(Length::Fixed(WORDMARK_WIDTH as f32 * 0.8))
-        .height(Length::Fixed(WORDMARK_HEIGHT as f32 * 0.8));
-
-        let header = column![
-            wordmark,
-            text("Centre de maintenance et de mise à jour du système").size(14),
-        ]
-        .spacing(8)
-        .align_items(Alignment::Center);
-
-        let log_view = |logs: &[String]| {
-            scrollable(text(logs.join("\n")).size(11).font(Font::MONOSPACE))
-                .id(logs_id())
-                .width(Length::Fill)
-                .height(Length::Fill)
-        };
-
-        let content: Element<Message> = match &self.state {
-            State::Checking => column![
-                Space::with_height(Length::Fixed(20.0)),
-                text("Recherche de mises à jour sur les serveurs PalinGoneOS…").size(14),
-            ]
-            .spacing(10)
-            .align_items(Alignment::Center)
+    fn ecran_actuel(&self, t: f32) -> Element<'_, Message> {
+        let dt = self.depuis_changement();
+        match &self.ecran {
+            Ecran::Recherche => container(
+                column![
+                    canvas(Logo { t, respire: true, ondes: true }).width(190).height(190),
+                    text("Recherche de mises à jour…").font(poppins(Weight::Bold)).size(24),
+                    text("Connexion au serveur de PalinGoneOS").size(15).color(GRIS),
+                    Space::with_height(12),
+                    canvas(Barre { valeur: None, t, couleur_fin: VIOLET_CLAIR }).width(320).height(8),
+                ]
+                .spacing(8)
+                .align_x(Alignment::Center),
+            )
+            .center(Length::Fill)
             .into(),
 
-            State::UpToDate { current } => column![
-                Space::with_height(Length::Fixed(20.0)),
-                text("Votre système est entièrement à jour.").size(16),
-                text(format!("Version installée : {current}")).size(13),
-                Space::with_height(Length::Fixed(20.0)),
-                button(text("Vérifier à nouveau").size(14))
-                    .padding(10)
-                    .on_press(Message::Check),
+            Ecran::AJour { actuelle } => column![
+                row![
+                    canvas(Badge { genre: Genre::Succes, t: dt }).width(78).height(78),
+                    column![
+                        titre("Votre système est à jour"),
+                        text(format!("PalinGoneOS {actuelle} · rien à faire, tout va bien.")).size(15).color(GRIS),
+                    ]
+                    .spacing(2),
+                ]
+                .spacing(18)
+                .align_y(Alignment::Center),
+                sous_titre("Les nouveautés de votre version"),
+                self.panneau_notes(Some(*actuelle)),
+                row![horizontal_space(), bouton_secondaire("Vérifier à nouveau", Some(Message::Verifier))],
             ]
-            .spacing(10)
-            .align_items(Alignment::Center)
+            .spacing(16)
             .into(),
 
-            State::CheckFailed { error } => column![
-                Space::with_height(Length::Fixed(15.0)),
-                text("La vérification des mises à jour a échoué.").size(16),
-                scrollable(text(error).size(12)).height(Length::Fixed(110.0)),
-                Space::with_height(Length::Fixed(10.0)),
-                button(text("Réessayer").size(14))
-                    .padding(10)
-                    .on_press(Message::Check),
+            Ecran::Disponible { actuelle, cible } => column![
+                row![
+                    canvas(Logo { t, respire: false, ondes: false }).width(66).height(66),
+                    column![
+                        titre("Une mise à jour est prête !"),
+                        row![
+                            pastille(actuelle.to_string(), false),
+                            canvas(Fleche).width(26).height(16),
+                            pastille(cible.to_string(), true),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    ]
+                    .spacing(6),
+                ]
+                .spacing(18)
+                .align_y(Alignment::Center),
+                sous_titre("Voici ce qui change"),
+                self.panneau_notes(None),
+                row![
+                    text("Comptez quelques minutes. Gardez l'ordinateur branché et connecté à Internet.")
+                        .size(13)
+                        .color(GRIS)
+                        .width(Length::Fill),
+                    bouton_principal("Lancer la mise à jour", Some(Message::Lancer(*cible))),
+                ]
+                .spacing(16)
+                .align_y(Alignment::Center),
             ]
-            .spacing(10)
-            .align_items(Alignment::Center)
+            .spacing(16)
             .into(),
 
-            State::Available { current, latest } => column![
-                Space::with_height(Length::Fixed(20.0)),
-                text("Une nouvelle mise à jour système est disponible !").size(16),
-                text(format!("de la version {current} vers la version {latest}")).size(14),
-                Space::with_height(Length::Fixed(10.0)),
-                text(
-                    "L'opération peut durer plusieurs minutes.\n\
-                     Gardez l'ordinateur branché et connecté à Internet."
-                )
-                .size(12),
-                Space::with_height(Length::Fixed(15.0)),
-                button(text("Lancer la mise à jour").size(16))
-                    .padding(12)
-                    .on_press(Message::StartUpdate(*latest)),
-            ]
-            .spacing(10)
-            .align_items(Alignment::Center)
-            .into(),
-
-            State::Updating { version, logs } => column![
-                Space::with_height(Length::Fixed(5.0)),
-                text(format!("Mise à jour vers {version} en cours, veuillez patienter…")).size(13),
-                log_view(logs),
-            ]
-            .spacing(10)
-            .align_items(Alignment::Center)
-            .into(),
-
-            State::Finished { success, reboot_needed, logs } => {
-                let title = if *success {
-                    "Système mis à jour avec succès !"
-                } else {
-                    "Erreur lors de la mise à jour — votre système n'a pas été modifié"
-                };
-
-                let mut actions = row![].spacing(10);
-                if *reboot_needed {
-                    actions = actions.push(
-                        button(text("Redémarrer maintenant").size(14))
-                            .padding(10)
-                            .on_press(Message::Reboot),
-                    );
-                }
-                actions = actions.push(
-                    button(text("Vérifier à nouveau").size(14))
-                        .padding(10)
-                        .on_press(Message::Check),
-                );
-
-                let mut col = column![text(title).size(18)]
-                    .spacing(10)
-                    .align_items(Alignment::Center);
-                if *reboot_needed {
-                    col = col.push(
-                        text("Un redémarrage est nécessaire pour terminer la mise à jour.").size(13),
-                    );
-                }
-                col.push(log_view(logs)).push(actions).into()
+            Ecran::EnCours { cible } => {
+                let pourcentage = self.affiche.clamp(0.0, 100.0);
+                let valeur = self.suivi.cible().map(|_| pourcentage / 100.0);
+                let mut col = column![
+                    titre(format!("Mise à jour vers la version {cible}")),
+                    text("Vous pouvez continuer à utiliser l'ordinateur pendant ce temps.").size(15).color(GRIS),
+                    Space::with_height(6),
+                    canvas(Etapes { noms: &suivi::ETAPES, actuelle: self.suivi.etape, toutes_faites: false, t })
+                        .width(Length::Fill)
+                        .height(64),
+                    canvas(Barre { valeur, t, couleur_fin: VIOLET_CLAIR }).width(Length::Fill).height(16),
+                    row![
+                        text(self.suivi.resume()).size(14).color(GRIS).width(Length::Fill),
+                        text(if valeur.is_some() { format!("{pourcentage:.0} %") } else { String::new() })
+                            .font(poppins(Weight::Bold))
+                            .size(18),
+                    ]
+                    .align_y(Alignment::Center),
+                    text(self.suivi.element.clone()).size(14).color(LILAS),
+                ]
+                .spacing(10);
+                col = col.push(if self.details { self.panneau_journal() } else { vertical_space().into() });
+                col.push(row![bouton_lien(if self.details { "Masquer les détails" } else { "Voir les détails" }, Message::Details)]).into()
             }
-        };
 
-        container(
-            column![header, Space::with_height(Length::Fixed(15.0)), content]
+            Ecran::Fini { cible, reussi: true, redemarrage } => {
+                let mut boutons = row![].spacing(12);
+                if *redemarrage {
+                    boutons = boutons
+                        .push(bouton_principal("Redémarrer maintenant", Some(Message::Redemarrer)))
+                        .push(bouton_secondaire("Plus tard", Some(Message::Fermer)));
+                } else {
+                    boutons = boutons.push(bouton_principal("Fermer", Some(Message::Fermer)));
+                }
+                let mut col = column![
+                    vertical_space().height(Length::FillPortion(1)),
+                    canvas(Badge { genre: Genre::Succes, t: dt }).width(118).height(118),
+                    text("C'est fait !").font(poppins(Weight::Bold)).size(32),
+                    text(format!("PalinGoneOS est maintenant en version {cible}.")).size(16).color(BLANC),
+                ]
                 .spacing(10)
-                .align_items(Alignment::Center),
+                .align_x(Alignment::Center);
+                if *redemarrage {
+                    col = col.push(text("Redémarrez l'ordinateur pour profiter de toutes les nouveautés.").size(15).color(LILAS));
+                }
+                col = col.push(Space::with_height(10)).push(boutons);
+                col = col.push(if self.details {
+                    Element::from(container(self.panneau_journal()).height(Length::FillPortion(2)))
+                } else {
+                    vertical_space().height(Length::FillPortion(1)).into()
+                });
+                col.push(bouton_lien(if self.details { "Masquer les détails" } else { "Voir les détails" }, Message::Details)).into()
+            }
+
+            Ecran::Fini { reussi: false, .. } => self.ecran_probleme(
+                dt,
+                "La mise à jour n'a pas abouti",
+                "Votre système n'a pas été modifié : vous pouvez continuer à l'utiliser normalement. \
+                 Vérifiez la connexion à Internet, puis réessayez.",
+                None,
+            ),
+
+            Ecran::EchecVerification { erreur } => self.ecran_probleme(
+                dt,
+                "Impossible de vérifier les mises à jour",
+                "Vérifiez que l'ordinateur est connecté à Internet, puis réessayez.",
+                Some(erreur.clone()),
+            ),
+        }
+    }
+
+    fn ecran_probleme(&self, dt: f32, titre_: &'static str, explication: &'static str, erreur: Option<String>) -> Element<'_, Message> {
+        let mut col = column![
+            row![
+                canvas(Badge { genre: Genre::Probleme, t: dt }).width(78).height(78),
+                column![titre(titre_), text(explication).size(15).color(GRIS)].spacing(4).width(Length::Fill),
+            ]
+            .spacing(18)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(16);
+        col = col.push(match (&erreur, self.details) {
+            (Some(e), true) => panneau(scrollable(text(e.clone()).font(Font::MONOSPACE).size(12).color(GRIS)).height(Length::Fill)),
+            (None, true) => self.panneau_journal(),
+            _ => vertical_space().into(),
+        });
+        col.push(
+            row![
+                bouton_lien(if self.details { "Masquer les détails" } else { "Voir les détails" }, Message::Details),
+                horizontal_space(),
+                bouton_principal("Réessayer", Some(Message::Verifier)),
+            ]
+            .align_y(Alignment::Center),
         )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(20)
-        .center_x()
         .into()
     }
 
-    fn theme(&self) -> Theme {
-        brand_theme()
+    fn panneau_journal(&self) -> Element<'_, Message> {
+        panneau(
+            scrollable(text(self.journal.join("\n")).font(Font::MONOSPACE).size(12).color(GRIS))
+                .id(id_journal())
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
     }
+
+    /// Les nouveautés : celles de la version installée (`Some`), ou celles à venir (`None`).
+    fn panneau_notes(&self, version_installee: Option<Version>) -> Element<'_, Message> {
+        let contenu: Element<'_, Message> = match (&self.notes, &self.ecran) {
+            (Notes::Chargement, _) => text("Chargement des nouveautés…").size(15).color(GRIS).into(),
+            (Notes::Indisponibles, _) => text(
+                "Les nouveautés n'ont pas pu être chargées. Vous pouvez quand même lancer la mise à jour : \
+                 elle se fera normalement.",
+            )
+            .size(15)
+            .color(GRIS)
+            .into(),
+            (Notes::Pretes(sections), ecran) => {
+                let choisies: Vec<Section> = match (version_installee, ecran) {
+                    (Some(v), _) => sections.iter().filter(|s| s.version == v).cloned().collect(),
+                    (None, Ecran::Disponible { actuelle, cible }) => nouveautes::entre(sections, *actuelle, *cible),
+                    _ => Vec::new(),
+                };
+                if choisies.is_empty() {
+                    text(if version_installee.is_some() {
+                        "Aucune nouveauté n'a été écrite pour cette version."
+                    } else {
+                        "Des améliorations et des correctifs, un peu partout dans le système."
+                    })
+                    .size(15)
+                    .color(GRIS)
+                    .into()
+                } else {
+                    let plusieurs = choisies.len() > 1 || version_installee.is_none();
+                    let mut col = column![].spacing(22);
+                    for s in choisies {
+                        col = col.push(vue_section(s, plusieurs));
+                    }
+                    scrollable(container(col).padding(iced::Padding { right: 14.0, ..iced::Padding::ZERO }))
+                        .height(Length::Fill)
+                        .into()
+                }
+            }
+        };
+        panneau(contenu)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Petits éléments réutilisés
+// ---------------------------------------------------------------------------------------
+
+fn titre<'a>(s: impl text::IntoFragment<'a>) -> Element<'a, Message> {
+    text(s).font(poppins(Weight::Bold)).size(25).into()
+}
+
+fn sous_titre<'a>(s: &'a str) -> Element<'a, Message> {
+    text(s).font(poppins(Weight::Medium)).size(15).color(LILAS).into()
+}
+
+fn texte_riche(s: &str, taille: f32, couleur: Color) -> Element<'static, Message> {
+    let spans: Vec<text::Span<'static, Message, Font>> = nouveautes::morceaux(s)
+        .into_iter()
+        .map(|(bout, gras)| {
+            span(bout)
+                .font(if gras { poppins(Weight::Bold) } else { POPPINS })
+                .color(if gras { BLANC } else { couleur })
+        })
+        .collect();
+    rich_text(spans).size(taille).line_height(1.5).into()
+}
+
+fn vue_section(s: Section, avec_titre: bool) -> Element<'static, Message> {
+    let mut col = column![].spacing(10);
+    if avec_titre {
+        col = col.push(
+            row![
+                text(format!("Version {}", s.version)).font(poppins(Weight::Bold)).size(17).color(VIOLET_CLAIR),
+                text(s.date.clone()).size(13).color(GRIS),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        );
+    }
+    for bloc in &s.blocs {
+        col = col.push(match bloc {
+            Bloc::Paragraphe(p) => texte_riche(p, 15.5, alpha(BLANC, 0.92)),
+            Bloc::Puce(p) => row![
+                // La puce reste en face de la première ligne, même si le texte en fait plusieurs.
+                column![
+                    Space::with_height(9),
+                    container(Space::new(7, 7)).style(|_: &Theme| container::Style {
+                        background: Some(Background::Color(VIOLET_CLAIR)),
+                        border: border::rounded(2),
+                        ..container::Style::default()
+                    }),
+                ],
+                texte_riche(p, 15.5, alpha(BLANC, 0.92)),
+            ]
+            .spacing(12)
+            .into(),
+        });
+    }
+    col.into()
+}
+
+fn panneau<'a>(contenu: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(contenu)
+        .padding(20)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgb(0x10 as f32 / 255.0, 0x0D as f32 / 255.0, 0x14 as f32 / 255.0))),
+            border: Border { color: PISTE, width: 1.0, radius: 14.0.into() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn pastille(s: String, forte: bool) -> Element<'static, Message> {
+    container(text(s).font(poppins(Weight::Medium)).size(13).color(if forte { BLANC } else { LILAS }))
+        .padding([5, 14])
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(if forte { VIOLET } else { alpha(VIOLET, 0.18) })),
+            border: Border { color: alpha(VIOLET_CLAIR, if forte { 0.9 } else { 0.45 }), width: 1.0, radius: 20.0.into() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn bouton_principal(s: &str, message: Option<Message>) -> Element<'_, Message> {
+    button(text(s).font(poppins(Weight::Bold)).size(16).color(BLANC))
+        .padding([13, 26])
+        .on_press_maybe(message)
+        .style(|_: &Theme, etat| {
+            let (haut, bas) = match etat {
+                button::Status::Hovered => (Color::from_rgb(0.80, 0.38, 0.80), VIOLET_CLAIR),
+                button::Status::Pressed => (VIOLET, VIOLET),
+                _ => (VIOLET_CLAIR, VIOLET),
+            };
+            button::Style {
+                background: Some(Background::Gradient(iced::Gradient::Linear(
+                    gradient::Linear::new(Radians(std::f32::consts::PI)).add_stop(0.0, haut).add_stop(1.0, bas),
+                ))),
+                text_color: BLANC,
+                border: Border { color: alpha(LILAS, 0.35), width: 1.0, radius: 14.0.into() },
+                shadow: Shadow { color: alpha(VIOLET, 0.55), offset: Vector::new(0.0, 6.0), blur_radius: 18.0 },
+            }
+        })
+        .into()
+}
+
+fn bouton_secondaire(s: &str, message: Option<Message>) -> Element<'_, Message> {
+    button(text(s).font(poppins(Weight::Medium)).size(15).color(BLANC))
+        .padding([12, 22])
+        .on_press_maybe(message)
+        .style(|_: &Theme, etat| button::Style {
+            background: Some(Background::Color(alpha(BLANC, if matches!(etat, button::Status::Hovered) { 0.11 } else { 0.06 }))),
+            text_color: BLANC,
+            border: Border { color: alpha(BLANC, 0.16), width: 1.0, radius: 14.0.into() },
+            shadow: Shadow::default(),
+        })
+        .into()
+}
+
+fn bouton_lien(s: &str, message: Message) -> Element<'_, Message> {
+    button(text(s).size(14))
+        .padding([6, 2])
+        .on_press(message)
+        .style(|_: &Theme, etat| button::Style {
+            background: None,
+            text_color: if matches!(etat, button::Status::Hovered) { BLANC } else { LILAS },
+            border: Border::default(),
+            shadow: Shadow::default(),
+        })
+        .into()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Version;
+    use super::depot_github;
 
     #[test]
-    fn compare_numerically_not_lexically() {
-        assert!(Version::parse("0.30.10") > Version::parse("0.9.0"));
-        assert!(Version::parse("v1.0.0") > Version::parse("0.99.99"));
-    }
-
-    #[test]
-    fn rejects_garbage() {
-        assert_eq!(Version::parse("1.0"), None);
-        assert_eq!(Version::parse("1.0.0-beta"), None);
-        assert_eq!(Version::parse("1.0.0.1"), None);
-        assert_eq!(Version::parse("abc"), None);
-        assert_eq!(Version::parse("v0.30.10").map(|v| v.to_string()), Some("0.30.10".into()));
+    fn adresse_github() {
+        assert_eq!(depot_github("https://github.com/PalinGone-Master/PalinGoneOS\n").as_deref(), Some("PalinGone-Master/PalinGoneOS"));
+        assert_eq!(depot_github("https://github.com/PalinGone-Master/PalinGoneOS.git").as_deref(), Some("PalinGone-Master/PalinGoneOS"));
+        assert_eq!(depot_github("git@github.com:PalinGone-Master/PalinGoneOS.git").as_deref(), Some("PalinGone-Master/PalinGoneOS"));
+        assert_eq!(depot_github("https://gitlab.com/a/b"), None);
     }
 }

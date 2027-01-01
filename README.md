@@ -171,7 +171,7 @@ L'installateur démarre tout seul. Il vous guide en **9 étapes**, toujours au m
 
 ## 4 · Profiter
 
-- 🔄 **Les mises à jour** : une notification (avec son petit *ding-dong*) vous prévient quand une nouvelle version est prête. Ouvrez le **Centre de maintenance** (*PalinGoneOS Welcome & Updater*) et cliquez sur **Lancer la mise à jour**. Rien ne s'installe jamais sans vous.
+- 🔄 **Les mises à jour** : une notification (avec son petit *ding-dong*) vous prévient quand une nouvelle version est prête. Ouvrez le **Centre de maintenance** : il vous raconte ce qui change, puis cliquez sur **Lancer la mise à jour**. Rien ne s'installe jamais sans vous.
 - 🧰 **Déjà installé** : le bureau **COSMIC**, Firefox et Google Chrome, Thunderbird, VLC, Kdenlive, KeePassXC, Steam, Discord, la sauvegarde **Déjà Dup**, GNOME Disques, l'impression et la numérisation…
 - 🛟 **Un souci ?** Appelez Dylan 😉
 

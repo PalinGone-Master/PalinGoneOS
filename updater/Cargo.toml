@@ -1,7 +1,12 @@
 [package]
 name = "palin-gone-os-updater"
-version = "1.1.0"
+version = "2.0.0"
 edition = "2021"
 
 [dependencies]
-iced = { version = "0.12", features = ["tokio", "image"] }
+iced = { version = "0.13.1", features = ["tokio", "canvas"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

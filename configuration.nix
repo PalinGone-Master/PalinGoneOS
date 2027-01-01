@@ -24,15 +24,19 @@
     ./pgos-commands.nix    # commandes pgos-rebuild / pgos-switch / pgos-version
     ./dtui.nix                     # pgos-dtui : bureau en mode texte (mode dégradé, Ctrl+Alt+F8)
     ./utilisateur.nix              # compte principal : identifiant et nom affiché (réglables par machine)
+    ./pave-numerique.nix           # pavé numérique allumé dès l'écran de connexion (coupable par machine)
     ./nvidia.nix                   # pilote NVIDIA propriétaire (éteint par défaut, allumé machine par machine)
     ./local.nix                    # réglages propres à CETTE machine (/etc/palingoneos-local/machine.nix)
   
   ];
 
   #==============================================================================================================================
-  # VERSION — le SEUL endroit à modifier pour publier une nouvelle version (doit correspondre au tag Git vX.Y.Z)
+  # VERSION — le SEUL endroit à modifier pour publier une nouvelle version (doit correspondre au tag Git v31.01).
+  # Format « série.numéro » : le numéro a toujours deux chiffres (31.01, 31.02… 31.99), puis 32.01.
+  # Ne pas la changer à la main : bash .github/ci/monter-version.sh configuration.nix "phrase"
+  # (ajoute aussi la phrase dans NOUVEAUTES.md, que le Centre de maintenance affiche).
   #==============================================================================================================================
-  palingoneos.version = "0.31.53";   # outil de création de la clé USB
+  palingoneos.version = "31.01";   # nouveau Centre de maintenance, nouveaux numéros de version, pavé numérique
 
   # Activation de Nix Experimental
   nix.settings.experimental-features = [

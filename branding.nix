@@ -35,8 +35,8 @@ in
 {
   options.palingoneos.version = lib.mkOption {
     type = lib.types.str;
-    example = "0.31.4";
-    description = "Version de PalinGoneOS (X.Y.Z). Doit correspondre au tag Git publié (vX.Y.Z).";
+    example = "31.01";
+    description = "Version de PalinGoneOS (série.numéro, ex. 31.01). Doit correspondre au tag Git publié (v31.01).";
   };
 
   config = {

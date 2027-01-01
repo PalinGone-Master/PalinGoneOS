@@ -12,14 +12,44 @@
 { config, lib, pkgs, ... }:
 
 let
+  # Traduit la sortie détaillée de Nix (--log-format internal-json) en quelques lignes
+  # simples pour le Centre de maintenance, qui en fait sa barre de progression :
+  #   @progres A B C D   logiciels téléchargés A sur B, éléments préparés C sur D
+  #   @element TEXTE     ce qui est en cours (« copying path '/nix/store/…-firefox-147' … »)
+  # Les messages d'erreur et les lignes ordinaires passent tels quels. Le journal reste
+  # ainsi léger (pas des milliers de lignes de progression octet par octet).
+  filtreProgression = pkgs.writeText "palingoneos-progression.jq" ''
+    foreach inputs as $l ({types: {}, c: [0, 0], b: [0, 0], out: null};
+      .out = null
+      | if ($l | startswith("@nix ")) then
+          ($l[5:] | try fromjson catch null) as $j
+          | if $j == null then .
+            elif $j.action == "start" then
+              .types[($j.id | tostring)] = $j.type
+              | if ($j.type == 100 or $j.type == 105) and (($j.text // "") != "")
+                then .out = "@element " + $j.text else . end
+            elif $j.action == "result" and $j.type == 105 then
+              .types[($j.id | tostring)] as $t
+              | if $t == 103 then .c = [$j.fields[0], $j.fields[1]]
+                  | .out = "@progres \(.c[0]) \(.c[1]) \(.b[0]) \(.b[1])"
+                elif $t == 104 then .b = [$j.fields[0], $j.fields[1]]
+                  | .out = "@progres \(.c[0]) \(.c[1]) \(.b[0]) \(.b[1])"
+                else . end
+            elif $j.action == "msg" and ($j.level // 9) <= 1 then .out = ($j.msg // "")
+            else . end
+        else .out = $l end;
+      select(.out != null and .out != "") | .out)
+  '';
+
   updateScript = pkgs.writeShellApplication {
     name = "palingoneos-update-run";
-    runtimeInputs = [ pkgs.git pkgs.util-linux pkgs.coreutils config.nix.package config.systemd.package ];
+    runtimeInputs = [ pkgs.git pkgs.util-linux pkgs.coreutils pkgs.jq config.nix.package config.systemd.package ];
     text = ''
       VERSION="''${1:-}"
 
-      # Seul un numéro X.Y.Z strict est accepté (pas de chemin, pas d'option git).
-      if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      # Seul un numéro de version est accepté (pas de chemin, pas d'option git) :
+      # 31.01 (format actuel) ou 0.31.54 (ancien format, gardé pour la passerelle).
+      if ! [[ "$VERSION" =~ ^([0-9]+\.[0-9]{2}|[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
         echo "Version invalide : « $VERSION »" >&2
         exit 2
       fi
@@ -58,7 +88,10 @@ let
       # Le système en service AVANT la mise à jour (pour savoir ensuite s'il a changé).
       AVANT="$(readlink -f /run/current-system)"
       # --impure : autorise Nix à lire /etc/palingoneos-local/, qui est en dehors du dépôt.
-      if ! /run/current-system/sw/bin/nixos-rebuild switch --impure --flake /etc/nixos#palingoneos; then
+      # --log-format internal-json + filtre : donne au Centre de maintenance sa vraie barre de
+      # progression (voir filtreProgression plus haut). pipefail garde le code de nixos-rebuild.
+      if ! /run/current-system/sw/bin/nixos-rebuild switch --impure --flake /etc/nixos#palingoneos \
+          --log-format internal-json 2>&1 | jq -nrR --unbuffered -f ${filtreProgression}; then
         # Échec APRÈS l'installation : le nouveau système est déjà en place (et au
         # démarrage), seuls un ou plusieurs services n'ont pas voulu (re)démarrer à chaud.
         # Ce n'est pas un échec de la mise à jour : on garde la nouvelle version
@@ -97,7 +130,7 @@ in
     polkit.addRule(function(action, subject) {
       if (action.id == "org.freedesktop.systemd1.manage-units" &&
           action.lookup("verb") == "start" &&
-          /^palingoneos-update@[0-9]+\.[0-9]+\.[0-9]+\.service$/.test(action.lookup("unit")) &&
+          /^palingoneos-update@([0-9]+\.[0-9]{2}|[0-9]+\.[0-9]+\.[0-9]+)\.service$/.test(action.lookup("unit")) &&
           subject.local && subject.active &&
           subject.isInGroup("wheel")) {
         return polkit.Result.YES;
