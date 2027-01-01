@@ -480,6 +480,11 @@ class OutilCle(AppPalinGone):
     def explication(e: BaseException) -> str:
         if isinstance(e, PermissionError):
             return "L'accès à la clé a été refusé. Relancez l'outil en tant qu'administrateur."
+        if isinstance(e, urllib.error.HTTPError):
+            if e.code == 404:
+                return ("L'installateur n'est pas encore disponible sur GitHub. "
+                        "Il est fabriqué automatiquement après chaque publication : réessayez plus tard.")
+            return f"GitHub a répondu par une erreur ({e.code}). Réessayez dans quelques minutes."
         if isinstance(e, urllib.error.URLError):
             return "Impossible de joindre GitHub : vérifiez la connexion à Internet."
         return str(e) or e.__class__.__name__
